@@ -17,6 +17,11 @@
  * columns played, and the sharp is never lit. Each event carries the gap the
  * browser logged before it, so the replay keeps the capture's timing.
  *
+ * neonpad-capture2.json and neonpad-capture3.json are two shorter runs on the
+ * same preset, one press per column, out and back (each has a `note`). Their
+ * last presses ended on augmented chords, which are the same pitch classes in
+ * three columns (C+ = E+ = G#+) and came out in another column's voicing.
+ *
  * Run by `npm test`. Exits non-zero on any mismatch.
  */
 const fs = require("fs"), vm = require("vm"), path = require("path");
@@ -57,11 +62,15 @@ function makeEl(tag) {
   };
 }
 const document = { createElement: makeEl, createTextNode: t => ({ textContent: t, nodeKids: [] }) };
-const window = { PLAY_DEBUG: false };
-const sandbox = { window, document, console: { log() {}, info() {}, warn() {}, error() {} },
-  setTimeout: setT, clearTimeout: clrT, Date: { now: () => clock }, Math, JSON, Set, Map, Array, Object };
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "devicemap.js"), "utf8"), sandbox, { filename: "devicemap.js" });
+const engineSrc = fs.readFileSync(path.join(__dirname, "..", "devicemap.js"), "utf8");
+function loadEngine() {   // a fresh engine per capture: no state carries from one to the next
+  const window = { PLAY_DEBUG: false };
+  const sandbox = { window, document, console: { log() {}, info() {}, warn() {}, error() {} },
+    setTimeout: setT, clearTimeout: clrT, Date: { now: () => clock }, Math, JSON, Set, Map, Array, Object };
+  vm.createContext(sandbox);
+  vm.runInContext(engineSrc, sandbox, { filename: "devicemap.js" });
+  return window;
+}
 
 /* the lit chord pads (and the sharp), by their labels; a label starts with its column's letter */
 function litPads(root) {
@@ -75,31 +84,85 @@ function litPads(root) {
   return out;
 }
 
-const cap = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8"));
-const patch = {};
-Object.keys(cap.patch).forEach(k => { patch[k] = cap.patch[k]; });
-const dm = window.DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
-dm.rebuild(); dm.setConnected(true); dm.rebuild();
+function replay(file) {
+  const cap = JSON.parse(fs.readFileSync(path.join(__dirname, file), "utf8"));
+  const src = cap.patchFrom ? JSON.parse(fs.readFileSync(path.join(__dirname, cap.patchFrom), "utf8")).patch : cap.patch;
+  const patch = {};
+  Object.keys(src).forEach(k => { patch[k] = src[k]; });
+  const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+  dm.rebuild(); dm.setConnected(true); dm.rebuild();
 
-const failures = [];
-let cols = "", sharpLit = 0, t0 = clock;
-function look() {
-  const pads = litPads(dm.el);
-  if (pads.some(p => /^[♯♭]$/.test(p))) { if (!sharpLit) failures.push(`sharp lit at ${clock - t0} ms: ${pads.join(" ")}`); sharpLit++; }
-  const letters = [...new Set(pads.filter(p => !/^[♯♭]$/.test(p)).map(p => p[0]))];
-  if (letters.length > 1) failures.push(`two columns lit at ${clock - t0} ms: ${pads.join(" ")}`);
-  if (letters.length === 1 && letters[0] !== cols[cols.length - 1]) cols += letters[0];
+  const failures = [];
+  let cols = "", sharpLit = 0;
+  const t0 = clock;
+  function look() {
+    const pads = litPads(dm.el);
+    if (pads.some(p => /^[♯♭]$/.test(p))) { if (!sharpLit) failures.push(`sharp lit at ${clock - t0} ms: ${pads.join(" ")}`); sharpLit++; }
+    const letters = [...new Set(pads.filter(p => !/^[♯♭]$/.test(p)).map(p => p[0]))];
+    if (letters.length > 1) failures.push(`two columns lit at ${clock - t0} ms: ${pads.join(" ")}`);
+    if (letters.length === 1 && letters[0] !== cols[cols.length - 1]) cols += letters[0];
+  }
+  for (const [dt, role, on, note] of cap.events) {
+    for (let k = 0; k < dt; k++) { advance(1); look(); }
+    dm.onNote(role, on ? "on" : "off", note);
+    look();
+  }
+  advance(2500); look();
+  if (cols !== cap.expectColumns) failures.push(`columns lit ${cols}, played ${cap.expectColumns}`);
+  return { file, n: cap.events.length, cols, failures };
 }
-for (const [dt, role, on, note] of cap.events) {
-  for (let k = 0; k < dt; k++) { advance(1); look(); }
-  dm.onNote(role, on ? "on" : "off", note);
-  look();
-}
-advance(500); look();
 
-if (cols !== cap.expectColumns) failures.push(`columns lit ${cols}, played ${cap.expectColumns}`);
-if (failures.length) {
-  console.error("capture: " + failures.slice(0, 10).join("\n  "));
+/* An F7 from silence arrives F4 A4 C5 D#5, and reads F for the moment before D#5. The F pad it
+ * lit in passing must go dark without the release fade (dm-snap), and F7 itself, let go after a
+ * 30 ms tap, must still fade (no dm-snap): a release is a release however short. */
+function snapCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const patch = Object.assign({}, src);
+  const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+  dm.rebuild(); dm.setConnected(true); dm.rebuild();
+  advance(3000);
+  const pad = label => { let hit = null; (function walk(el) { if (!el || hit) return; if (el.tagName === "button" && (el.textContent || "").trim() === label) hit = el; (el.nodeKids || []).forEach(walk); })(dm.el); return hit.classList._classes; };
+  const failures = [];
+  [65, 69, 72].forEach(n => dm.onNote("chord", "on", n));
+  if (!pad("F").has("lit")) failures.push("F4 A4 C5 did not light F");
+  advance(1); dm.onNote("chord", "on", 75);
+  if (!pad("F7").has("lit")) failures.push("F4 A4 C5 D#5 did not light F7");
+  if (!pad("F").has("dm-snap")) failures.push("F, lit for 1 ms on the way to F7, would fade");
+  advance(30); [65, 69, 72, 75].forEach(n => dm.onNote("chord", "off", n));
+  if (pad("F7").has("lit")) failures.push("F7 still lit after release");
+  if (pad("F7").has("dm-snap")) failures.push("F7, let go after a 30 ms tap, would not fade");
+  // a second snap (G7 arriving G4 B4 D5 F5 reads G first) must not leave the first one's dm-snap behind
+  advance(140); [67, 71, 74].forEach(n => dm.onNote("chord", "on", n));
+  advance(1); dm.onNote("chord", "on", 77);
+  advance(300); [67, 71, 74, 77].forEach(n => dm.onNote("chord", "off", n));
+  advance(5000);
+  ["F", "G"].forEach(p => { if (pad(p).has("dm-snap")) failures.push(`${p} still carries dm-snap 5 s after the last release`); });
+  return { file: "F7 tap", failures };
+}
+
+/* A chord from silence is a burst of note-ons; while it lasts, the fullest reading is where the
+ * press is. B4 D5 F5 read B° (B column) three notes in, and G5 made it G7; the retune after it
+ * (D5→D#5, F5→B5) is G+, which is in three columns, and goes to the press's column: G, not B. */
+function onsetCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const patch = Object.assign({}, src);
+  const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+  dm.rebuild(); dm.setConnected(true); dm.rebuild();
+  advance(3000);
+  const evs = [[0, 1, 71], [2, 1, 74], [2, 1, 77], [6, 1, 79], [30, 0, 74], [0, 1, 75], [0, 0, 77], [0, 1, 83]];
+  for (const [dt, on, n] of evs) { advance(dt); dm.onNote("chord", on ? "on" : "off", n); }
+  advance(200);
+  const lit = litPads(dm.el);
+  const failures = lit.length && lit.every(p => p[0] === "G") ? [] : [`the G7 onset then G+ lit ${lit.join(" ") || "nothing"}, not the G column`];
+  return { file: "onset burst", failures };
+}
+
+const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json"].map(replay);
+const bad = results.concat(snapCheck(), onsetCheck()).filter(r => r.failures.length);
+if (bad.length) {
+  bad.forEach(r => console.error(`capture ${r.file}: ` + r.failures.slice(0, 10).join("\n  ")));
   process.exit(1);
 }
-console.log(`capture: ${cap.events.length} notes of the Neon Pad capture light ${cols}, the columns played, one at a time and never the sharp`);
+results.forEach(r => console.log(`capture ${r.file}: ${r.n} notes light ${r.cols}, the columns played, one at a time and never the sharp`));
+console.log("capture F7 tap: the F lit in passing goes dark at once, and F7 still fades on release");
+console.log("capture onset burst: a press stays on the column of its fullest reading from silence");

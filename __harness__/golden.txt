@@ -1,4 +1,4 @@
-[Play] device-map engine play-engine-2026-12-11-r61-press-stays-on-its-column
+[Play] device-map engine play-engine-2026-12-11-r62-augmented-stays-on-its-column
 [Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
 ================ S1 connect + resting seed (default patch) ================
@@ -1128,4 +1128,4 @@
 ================ S13 disconnect clears ================
   · disconnected | lit: —
 
-[devicemap VERSION] play-engine-2026-12-11-r61-press-stays-on-its-column
+[devicemap VERSION] play-engine-2026-12-11-r62-augmented-stays-on-its-column
