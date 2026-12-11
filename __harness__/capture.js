@@ -158,7 +158,33 @@ function onsetCheck() {
 }
 
 const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json"].map(replay);
-const bad = results.concat(snapCheck(), onsetCheck()).filter(r => r.failures.length);
+/* Two passing lights: Dmaj7 from silence arrives F#4 A4 C#5 D5, and three notes in is F#m, on the
+ * sharp only; it must not light the sharp. After an F tap, a G press 60 ms later starts with G4,
+ * which with the released F4 C5 is Fsus2; it must not relight F. Every light must be D, then G. */
+function passingCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const patch = Object.assign({}, src);
+  const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+  dm.rebuild(); dm.setConnected(true); dm.rebuild();
+  advance(3000);
+  const failures = [];
+  const play = (evs, want, what) => {
+    const seen = new Set();
+    for (const [dt, on, n] of evs) {
+      for (let k = 0; k < dt; k++) { advance(1); litPads(dm.el).forEach(p => seen.add(p)); }
+      dm.onNote("chord", on ? "on" : "off", n); litPads(dm.el).forEach(p => seen.add(p));
+    }
+    const wrong = [...seen].filter(p => !want.test(p));
+    if (wrong.length) failures.push(`${what} lit ${wrong.join(" ")}`);
+  };
+  play([[0, 1, 66], [1, 1, 69], [0, 1, 73], [1, 1, 74], [400, 0, 66], [0, 0, 69], [0, 0, 73], [0, 0, 74]], /^D/, "Dmaj7 from silence");
+  advance(3000);
+  play([[0, 1, 65], [0, 1, 69], [1, 1, 72], [60, 0, 65], [0, 0, 69], [0, 0, 72]], /^F/, "an F tap");
+  play([[60, 1, 67], [2, 1, 71], [2, 1, 74], [400, 0, 67], [0, 0, 71], [0, 0, 74]], /^G/, "a G press 60 ms after it");
+  return { file: "passing lights", failures };
+}
+
+const bad = results.concat(snapCheck(), onsetCheck(), passingCheck()).filter(r => r.failures.length);
 if (bad.length) {
   bad.forEach(r => console.error(`capture ${r.file}: ` + r.failures.slice(0, 10).join("\n  ")));
   process.exit(1);
@@ -166,3 +192,4 @@ if (bad.length) {
 results.forEach(r => console.log(`capture ${r.file}: ${r.n} notes light ${r.cols}, the columns played, one at a time and never the sharp`));
 console.log("capture F7 tap: the F lit in passing goes dark at once, and F7 still fades on release");
 console.log("capture onset burst: a press stays on the column of its fullest reading from silence");
+console.log("capture passing lights: Dmaj7 never lights the sharp's F#m, and a G press after an F tap never relights F");

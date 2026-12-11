@@ -1467,6 +1467,7 @@
     let pendingCand = null;
     let pendingTimer = null;
     const COMPLEX_HOLD = 45;
+    const ONSET_HOLD = 15;   // longer than the gaps inside a chord's onset burst (≤ 6 ms seen)
     // the first chord read since silence, shown or not. The firmware keeps a press on its line
     // (current_line): changing type moves the voices, never the column. So until a chord is
     // shown, this is where the press is, for the column hold in paintChord and for the voice-led
@@ -2138,7 +2139,12 @@
       const naturals = e.cands.filter(c => !c.sharp);
       return new Set((naturals.length ? naturals : e.cands).map(c => c.button)).size <= 1;
     }
-    const mayBorrow = (d, c) => !d.from || (d.from.button === c.button && !!d.from.sharp === !!c.sharp);
+    // A note let go before this press began belongs to the last press: it may complete that same
+    // chord again (an arpeggio, a re-strike), never another in its column. After an F tap, a G
+    // press's first note G4 with the released F4 C5 read Fsus2 and relit F.
+    const mayBorrow = (d, c) => !d.from || (d.t >= pressStart
+      ? d.from.button === c.button && !!d.from.sharp === !!c.sharp
+      : sameChord(d.from, c));
 
     function matchChord() {
       if (!heldNotes.size) return null;       // a chord needs at least one note physically held
@@ -2202,20 +2208,23 @@
       // column or the one shown, decides it. A C press whose third button landed late went C7,
       // Cm7, then E4 G#4 C5 E5, E+'s own voicing, and lit E. A press that is only an augmented
       // chord from silence has nothing better than its voicing, so that still decides.
+      // sharpGuess: the reading is sharp only because nothing natural fits, not because anything
+      // said the sharp is pressed (see the hold in paintChord)
+      const out = r => { if (r) r.sharpGuess = !!r.c.sharp && !sharpAllowed(r.c); return r; };
       if (best && pcList && (s.voiceLeading || s.cantus)) {
         const led = matchLedChord(avail, sharpAllowed, exact);
         if (led) {
           const home = Date.now() - pressStart < PRESS_SETTLE ? anchor : null;   // a press only while it settles
           const onHome = c => home && c.button === home.button && !!c.sharp === !!home.sharp;
-          if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash)) return led;
+          if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash)) return out(led);
           if ((anchor || !freshChord) && nearCol != null && !pointsToOneColumn({ counts: bestCounts })) {
             const dist = c => { const d = Math.abs(colOf(c.button) - nearCol); return Math.min(d, 7 - d); };
-            if (dist(led.c) < dist(best)) return led;
+            if (dist(led.c) < dist(best)) return out(led);
           }
         }
       }
-      if (best) return { c: best, counts: bestCounts, borrowed: bestScore[0] };
-      return pcList ? matchLedChord(avail, sharpAllowed, exact) : null;
+      if (best) return out({ c: best, counts: bestCounts, borrowed: bestScore[0] });
+      return out(pcList ? matchLedChord(avail, sharpAllowed, exact) : null);
     }
 
     // the voice-led reading: every held note is a tone of the chord, and every
@@ -2469,7 +2478,13 @@
       // waits: a quick simple chord must not jump the queue ahead of the combo the press is
       // becoming.
       const leavesHome = r && anchor && (r.c.button !== anchor.button || !!r.c.sharp !== !!anchor.sharp);
-      if ((isComplex || (settling && (leavesHome || (r && pendingCand)))) && !alreadyShown) {
+      // A sharp reading with nothing to say the sharp is pressed, while the press's first notes
+      // are still arriving, waits too: Dmaj7 arrives F#4 A4 C#5 D5, and three notes in is F#m.
+      // Only for ONSET_HOLD, the length of a burst: a real sharp chord from silence must still
+      // show, and a quick tap of one must not vanish unshown.
+      const sharpGuessed = r && r.sharpGuess && onsetOpen;
+      const onlyGuess = sharpGuessed && !isComplex && !leavesHome && !pendingCand;
+      if ((isComplex || (settling && (leavesHome || sharpGuessed || (r && pendingCand)))) && !alreadyShown) {
         // a NEW slash/combo, only show it once it has stayed matched for COMPLEX_HOLD ms,
         // so a transient two-column overlap during a fast change can't flash it
         if (!pendingCand || !sameChord(pendingCand, r.c)) {
@@ -2480,7 +2495,7 @@
             const r2 = matchChord();
             if (r2 && pendingCand && sameChord(r2.c, pendingCand)) applyChord(r2);
             pendingCand = null;
-          }, COMPLEX_HOLD);
+          }, onlyGuess ? ONSET_HOLD : COMPLEX_HOLD);
         }
         renderChord();   // keep showing the current chord (it fades if released); don't adopt yet
         return;
@@ -2507,7 +2522,7 @@
       // `from` is the shown chord this note was part of when let go, else null: see mayBorrow. A
       // note that was never part of it (an arpeggio walking into the next chord) is free to fill.
       const from = curChord && curCounts && curCounts.has(note) ? curChord : null;
-      dropped.set(note, { from, timer: setTimeout(() => { dropped.delete(note); paintChord(); }, LOOKBACK) });
+      dropped.set(note, { from, t: Date.now(), timer: setTimeout(() => { dropped.delete(note); paintChord(); }, LOOKBACK) });
     }
 
     // (re)arm the watchdog for a held note. The device re-triggers held / rhythm chords, so an active
@@ -3056,7 +3071,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r62-augmented-stays-on-its-column";
+  const VERSION = "play-engine-2026-12-11-r63-no-passing-sharp-or-borrowed-column";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 
