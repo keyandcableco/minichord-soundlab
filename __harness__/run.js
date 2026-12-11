@@ -153,7 +153,7 @@ const scenarios = [
   ["S3 C -> F transition", () => {
     const C = chordNotes(5, "major", ctx.patch), F = chordNotes(6, "major", ctx.patch);
     lines.push("  input C=" + C + " F=" + F);
-    pressChord(C); step("C held"); F.forEach(n => dm.onNote("chord", "on", n)); C.forEach(n => dm.onNote("chord", "off", n)); advance(30); step("F taken over"); releaseChord(F);
+    pressChord(C); step("C held"); F.forEach(n => dm.onNote("chord", "on", n)); C.forEach(n => dm.onNote("chord", "off", n)); advance(60); step("F taken over"); releaseChord(F);
   }],
   ["S4 C/E slash (doubled bass multiset)", () => {
     const CE = chordNotes(5, "major", ctx.patch, { slashButton: 1 }); lines.push("  input C/E = " + CE);
@@ -485,13 +485,13 @@ const scenarios = [
     const F = chordNotes(6, "major", ctx.patch), Fs = chordNotes(6, "major", ctx.patch, { sharp: true });
     lines.push("  input F=" + F + " F#=" + Fs);
     pressChord(F, 40); step("F held");
-    Fs.forEach(n => dm.onNote("chord", "on", n)); F.forEach(n => dm.onNote("chord", "off", n)); advance(30);
+    Fs.forEach(n => dm.onNote("chord", "on", n)); F.forEach(n => dm.onNote("chord", "off", n)); advance(60);   // past COMPLEX_HOLD: a change of column or sharp under held notes waits 45 ms
     step("# added (want col F + sharp)");
     releaseChord(Fs);
     const E = chordNotes(1, "major", ctx.patch), Es = chordNotes(1, "major", ctx.patch, { sharp: true });
     lines.push("  input E=" + E + " E#=" + Es + "  (E# ≡ F natural — the collision)");
     pressChord(E, 40); step("E held");
-    Es.forEach(n => dm.onNote("chord", "on", n)); E.forEach(n => dm.onNote("chord", "off", n)); advance(30);
+    Es.forEach(n => dm.onNote("chord", "on", n)); E.forEach(n => dm.onNote("chord", "off", n)); advance(60);   // past COMPLEX_HOLD: a change of column or sharp under held notes waits 45 ms
     step("# added (want col E + sharp, NOT F natural)");
     releaseChord(Es);
   }],
@@ -500,7 +500,7 @@ const scenarios = [
     const F = chordNotes(6, "major", ctx.patch), Fb = chordNotes(6, "major", ctx.patch, { sharp: true });
     lines.push("  input F=" + F + " Fb=" + Fb + "  (F♭ ≡ E natural — the collision)");
     pressChord(F, 40); step("F held");
-    Fb.forEach(n => dm.onNote("chord", "on", n)); F.forEach(n => dm.onNote("chord", "off", n)); advance(30);
+    Fb.forEach(n => dm.onNote("chord", "on", n)); F.forEach(n => dm.onNote("chord", "off", n)); advance(60);   // past COMPLEX_HOLD: a change of column or sharp under held notes waits 45 ms
     step("# added in flat mode (want col F + sharp, NOT E)");
     releaseChord(Fb);
     ctx.patch[31] = 0; dm.rebuild();
@@ -535,6 +535,33 @@ const scenarios = [
       lines.push(`  rhythm step${i} pitches=${pit} -> ${r ? `${r.button}/${r.type}${r.sharp ? " SHARP" : ""} d${r.transposeOffset}` : "null"}`);
       advance(40);
     });
+  }],
+  ["S42 BORROWING stays in its column: Fmaj7 released, Fm strummed in at once, never E+/F", () => {
+    // released notes may complete the chord they left, never name another column. Here F G# C
+    // arriving a voice at a time plus Fmaj7's released E made E+/F (the E column lit, F as the
+    // slash), and the E# reading that followed lit the sharp and Em.
+    const M7 = chordNotes(6, "maj_seventh", ctx.patch), Fm = chordNotes(6, "minor", ctx.patch);
+    lines.push("  input Fmaj7=" + M7 + " Fm=" + Fm + " (Fm strummed 30 ms a voice)");
+    pressChord(M7, 200); step("Fmaj7 held");
+    M7.forEach(n => dm.onNote("chord", "off", n));
+    Fm.forEach(n => { dm.onNote("chord", "on", n); advance(30); step("Fm voice " + n + " in"); });
+    advance(60); step("Fm complete"); releaseChord(Fm);
+  }],
+  ["S43 ARPEGGIO from silence still completes: notes released while nothing was shown can fill in", () => {
+    // the borrowing rule must leave this alone: nothing is shown when the first notes let go, so
+    // they may complete any chord
+    const C = chordNotes(5, "major", ctx.patch); lines.push("  input C=" + C + " one note at a time");
+    C.forEach(n => { dm.onNote("chord", "on", n); advance(40); dm.onNote("chord", "off", n); });
+    dm.onNote("chord", "on", C[0]); advance(60); step("arpeggio, root again"); releaseChord([C[0]]);
+  }],
+  ["S44 SHARP carry lapses: E# read once, F pressed from silence 2 s later reads F", () => {
+    // the sharp held across chords carries over a short gap (S40), but not for ever: before, one
+    // sharp reading made every later F an E# until the page reloaded
+    const E = chordNotes(1, "major", ctx.patch), Es = chordNotes(1, "major", ctx.patch, { sharp: true });
+    const F = chordNotes(6, "major", ctx.patch);
+    pressChord(E, 40); Es.forEach(n => dm.onNote("chord", "on", n)); E.forEach(n => dm.onNote("chord", "off", n));
+    advance(60); step("E held, # added → E#"); releaseChord(Es, 2000);
+    pressChord(F, 60); step("F from silence 2 s later (want F, not E#)"); releaseChord(F);
   }],
   ["S13 disconnect clears", () => { dm.setConnected(false); step("disconnected"); }],
 ];

@@ -1,4 +1,4 @@
-[Play] device-map engine play-engine-2026-07-01-r60-sharp-enharmonic
+[Play] device-map engine play-engine-2026-12-11-r61-press-stays-on-its-column
 [Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
 ================ S1 connect + resting seed (default patch) ================
@@ -52,7 +52,7 @@
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=major
 [Play] ▶ DETECTED: F [col0 rows0]   (live: F4 A4 C5 F5)
   · F taken over | lit: button.lit:F
-[Play] MIDI  chord  OFF  65 F4  (+30ms)
+[Play] MIDI  chord  OFF  65 F4  (+60ms)
 [Play] MIDI  chord  OFF  69 A4  (+0ms)
 [Play] MIDI  chord  OFF  72 C5  (+0ms)
 [Play] MIDI  chord  OFF  77 F5  (+0ms)
@@ -869,11 +869,12 @@
 [Play] MIDI  chord  OFF  69 A4  (+0ms)
 [Play] MIDI  chord  OFF  72 C5  (+0ms)
 [Play] MIDI  chord  OFF  77 F5  (+0ms)
+[Play] ▶ DETECTED: —   (live: F#4 A#4 C#5 F#5)
 [Play] HARP shown top→bot: #11:C#7  #10:A#6  #9:F#6  #8:C#6  #7:A#5  #6:F#5  #5:C#5  #4:A#4  #3:F#4  #2:C#4  #1:A#3  #0:F#3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=major +sharp
 [Play] ▶ DETECTED: F# [col0 rows0 SHARP]   (live: F#4 A#4 C#5 F#5)
   · # added (want col F + sharp) | lit: button.lit:♯  button.lit:F
-[Play] MIDI  chord  OFF  66 F#4  (+30ms)
+[Play] MIDI  chord  OFF  66 F#4  (+60ms)
 [Play] MIDI  chord  OFF  70 A#4  (+0ms)
 [Play] MIDI  chord  OFF  73 C#5  (+0ms)
 [Play] MIDI  chord  OFF  78 F#5  (+0ms)
@@ -895,11 +896,12 @@
 [Play] MIDI  chord  OFF  68 G#4  (+0ms)
 [Play] MIDI  chord  OFF  71 B4  (+0ms)
 [Play] MIDI  chord  OFF  76 E5  (+0ms)
+[Play] ▶ DETECTED: —   (live: F4 A4 C5 F5)
 [Play] HARP shown top→bot: #11:C7  #10:A6  #9:F6  #8:C6  #7:A5  #6:F5  #5:C5  #4:A4  #3:F4  #2:C4  #1:A3  #0:F3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=1(E) type=major +sharp
 [Play] ▶ DETECTED: E# [col5 rows0 SHARP]   (live: F4 A4 C5 F5)
   · # added (want col E + sharp, NOT F natural) | lit: button.lit:♯  button.lit:E
-[Play] MIDI  chord  OFF  65 F4  (+30ms)
+[Play] MIDI  chord  OFF  65 F4  (+60ms)
 [Play] MIDI  chord  OFF  69 A4  (+0ms)
 [Play] MIDI  chord  OFF  72 C5  (+0ms)
 [Play] MIDI  chord  OFF  77 F5  (+0ms)
@@ -927,11 +929,12 @@
 [Play] MIDI  chord  OFF  69 A4  (+0ms)
 [Play] MIDI  chord  OFF  72 C5  (+0ms)
 [Play] MIDI  chord  OFF  77 F5  (+0ms)
+[Play] ▶ DETECTED: —   (live: E4 G#4 B4 E5)
 [Play] HARP shown top→bot: #11:B6  #10:G#6  #9:E6  #8:B5  #7:G#5  #6:E5  #5:B4  #4:G#4  #3:E4  #2:B3  #1:G#3  #0:E3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 flat-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=major +sharp
 [Play] ▶ DETECTED: F♭ [col0 rows0 SHARP]   (live: E4 G#4 B4 E5)
   · # added in flat mode (want col F + sharp, NOT E) | lit: button.lit:♭  button.lit:F
-[Play] MIDI  chord  OFF  64 E4  (+30ms)
+[Play] MIDI  chord  OFF  64 E4  (+60ms)
 [Play] MIDI  chord  OFF  68 G#4  (+0ms)
 [Play] MIDI  chord  OFF  71 B4  (+0ms)
 [Play] MIDI  chord  OFF  76 E5  (+0ms)
@@ -1022,7 +1025,107 @@
   rhythm step3 pitches=66,70,73,78 -> 6/major SHARP d0
 [Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
 [Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
+================ S42 BORROWING stays in its column: Fmaj7 released, Fm strummed in at once, never E+/F ================
+  input Fmaj7=65,69,76,72 Fm=65,68,72,77 (Fm strummed 30 ms a voice)
+[Play] MIDI  chord  ON   65 F4  (+0ms)
+[Play] ▶ DETECTED: —   (live: F4)
+[Play] MIDI  chord  ON   69 A4  (+0ms)
+[Play] MIDI  chord  ON   76 E5  (+0ms)
+[Play] MIDI  chord  ON   72 C5  (+0ms)
+[Play] HARP shown top→bot: #11:E7  #10:A6  #9:F6  #8:E6  #7:A5  #6:F5  #5:E5  #4:A4  #3:F4  #2:E4  #1:A3  #0:F3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=maj_seventh
+[Play] ▶ DETECTED: Fmaj7 [col0 rows02]   (live: F4 A4 C5 E5)
+  · Fmaj7 held | lit: button.lit:F  button.lit:F7
+[Play] MIDI  chord  OFF  65 F4  (+200ms)
+[Play] MIDI  chord  OFF  69 A4  (+0ms)
+[Play] MIDI  chord  OFF  76 E5  (+0ms)
+[Play] MIDI  chord  OFF  72 C5  (+0ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] MIDI  chord  ON   65 F4  (+0ms)
+[Play] ▶ DETECTED: Fmaj7 [col0 rows02]   (live: F4)
+  · Fm voice 65 in | lit: button.lit:F  button.lit:F7
+[Play] MIDI  chord  ON   68 G#4  (+30ms)
+  · Fm voice 68 in | lit: button.lit:F  button.lit:F7
+[Play] MIDI  chord  ON   72 C5  (+30ms)
+  · Fm voice 72 in | lit: button.lit:F  button.lit:F7
+[Play] MIDI  chord  ON   77 F5  (+30ms)
+[Play] HARP shown top→bot: #11:C7  #10:G#6  #9:F6  #8:C6  #7:G#5  #6:F5  #5:C5  #4:G#4  #3:F4  #2:C4  #1:G#3  #0:F3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=minor
+[Play] ▶ DETECTED: Fm [col0 rows1]   (live: F4 G#4 C5 F5)
+  · Fm voice 77 in | lit: button.lit:Fm
+  · Fm complete | lit: button.lit:Fm
+[Play] MIDI  chord  OFF  65 F4  (+90ms)
+[Play] MIDI  chord  OFF  68 G#4  (+0ms)
+[Play] MIDI  chord  OFF  72 C5  (+0ms)
+[Play] MIDI  chord  OFF  77 F5  (+0ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
+================ S43 ARPEGGIO from silence still completes: notes released while nothing was shown can fill in ================
+  input C=60,64,67,72 one note at a time
+[Play] MIDI  chord  ON   60 C4  (+0ms)
+[Play] ▶ DETECTED: —   (live: C4)
+[Play] MIDI  chord  OFF  60 C4  (+40ms)
+[Play] MIDI  chord  ON   64 E4  (+0ms)
+[Play] MIDI  chord  OFF  64 E4  (+40ms)
+[Play] MIDI  chord  ON   67 G4  (+0ms)
+[Play] MIDI  chord  OFF  67 G4  (+40ms)
+[Play] MIDI  chord  ON   72 C5  (+0ms)
+[Play] HARP shown top→bot: #11:G6  #10:E6  #9:C6  #8:G5  #7:E5  #6:C5  #5:G4  #4:E4  #3:C4  #2:G3  #1:E3  #0:C3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=5(C) type=major
+[Play] ▶ DETECTED: C [col1 rows0]   (live: C5)
+[Play] MIDI  chord  OFF  72 C5  (+40ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] MIDI  chord  ON   60 C4  (+0ms)
+[Play] ▶ DETECTED: C [col1 rows0]   (live: C4)
+  · arpeggio, root again | lit: button.lit:C
+[Play] MIDI  chord  OFF  60 C4  (+60ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
+================ S44 SHARP carry lapses: E# read once, F pressed from silence 2 s later reads F ================
+[Play] MIDI  chord  ON   64 E4  (+0ms)
+[Play] ▶ DETECTED: —   (live: E4)
+[Play] MIDI  chord  ON   68 G#4  (+0ms)
+[Play] MIDI  chord  ON   71 B4  (+0ms)
+[Play] MIDI  chord  ON   76 E5  (+0ms)
+[Play] HARP shown top→bot: #11:B6  #10:G#6  #9:E6  #8:B5  #7:G#5  #6:E5  #5:B4  #4:G#4  #3:E4  #2:B3  #1:G#3  #0:E3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=1(E) type=major
+[Play] ▶ DETECTED: E [col5 rows0]   (live: E4 G#4 B4 E5)
+[Play] MIDI  chord  ON   65 F4  (+40ms)
+[Play] MIDI  chord  ON   69 A4  (+0ms)
+[Play] MIDI  chord  ON   72 C5  (+0ms)
+[Play] MIDI  chord  ON   77 F5  (+0ms)
+[Play] MIDI  chord  OFF  64 E4  (+0ms)
+[Play] MIDI  chord  OFF  68 G#4  (+0ms)
+[Play] MIDI  chord  OFF  71 B4  (+0ms)
+[Play] MIDI  chord  OFF  76 E5  (+0ms)
+[Play] ▶ DETECTED: —   (live: F4 A4 C5 F5)
+[Play] HARP shown top→bot: #11:C7  #10:A6  #9:F6  #8:C6  #7:A5  #6:F5  #5:C5  #4:A4  #3:F4  #2:C4  #1:A3  #0:F3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=1(E) type=major +sharp
+[Play] ▶ DETECTED: E# [col5 rows0 SHARP]   (live: F4 A4 C5 F5)
+  · E held, # added → E# | lit: button.lit:♯  button.lit:E
+[Play] MIDI  chord  OFF  65 F4  (+60ms)
+[Play] MIDI  chord  OFF  69 A4  (+0ms)
+[Play] MIDI  chord  OFF  72 C5  (+0ms)
+[Play] MIDI  chord  OFF  77 F5  (+0ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] MIDI  chord  ON   65 F4  (+2000ms)
+[Play] MIDI  chord  ON   69 A4  (+0ms)
+[Play] MIDI  chord  ON   72 C5  (+0ms)
+[Play] MIDI  chord  ON   77 F5  (+0ms)
+[Play] HARP shown top→bot: #11:C7  #10:A6  #9:F6  #8:C6  #7:A5  #6:F5  #5:C5  #4:A4  #3:F4  #2:C4  #1:A3  #0:F3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=6(F) type=major
+[Play] ▶ DETECTED: F [col0 rows0]   (live: F4 A4 C5 F5)
+  · F from silence 2 s later (want F, not E#) | lit: button.lit:F
+[Play] MIDI  chord  OFF  65 F4  (+60ms)
+[Play] MIDI  chord  OFF  69 A4  (+0ms)
+[Play] MIDI  chord  OFF  72 C5  (+0ms)
+[Play] MIDI  chord  OFF  77 F5  (+0ms)
+[Play] ▶ DETECTED: —   (live: none)
+[Play] HARP shown top→bot: #11:F#7  #10:D#7  #9:B6  #8:F#6  #7:D#6  #6:B5  #5:F#5  #4:D#5  #3:B4  #2:F#4  #1:D#4  #0:B3
+[Play] effective: harpShuf=0(normal) key=0 frameShift=0 transpose=0 slashLevel=0 chordShuf=2 chromatic=0 barry=0 sharp-btn altLayout=0 inv=0 spacing=0 harpMode=0 | held: button=0(B) type=major
 ================ S13 disconnect clears ================
   · disconnected | lit: —
 
-[devicemap VERSION] play-engine-2026-07-01-r60-sharp-enharmonic
+[devicemap VERSION] play-engine-2026-12-11-r61-press-stays-on-its-column
