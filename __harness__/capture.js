@@ -81,12 +81,12 @@ function loadEngine() {   // a fresh engine per capture: no state carries from o
 }
 
 /* the lit chord pads (and the sharp), by their labels; a label starts with its column's letter */
-function litPads(root) {
+function litPads(root, cls = "lit") {
   const out = [];
   (function walk(el) {
     if (!el) return;
     const cl = el.classList && el.classList._classes;
-    if (el.tagName === "button" && cl && cl.has("lit")) out.push((el.textContent || "").trim());
+    if (el.tagName === "button" && cl && cl.has(cls)) out.push((el.textContent || "").trim());
     (el.nodeKids || []).forEach(walk);
   })(root);
   return out;
@@ -234,7 +234,34 @@ function shortHoldCheck() {
   return { file: "short holds", failures };
 }
 
-const bad = results.concat(snapCheck(), onsetCheck(), passingCheck(), shortHoldCheck()).filter(r => r.failures.length);
+/* A slash on the chord's own fifth keeps its pitch classes: F held as F4 A4 C5 F5, then a C key
+ * added, swaps F4 for C4 and nothing else (dump9). That must outline the C column (F/C). A fresh F
+ * press during F/C's release tail is voice-led to the same C4 A4 C5 F5, and is a plain F: no outline. */
+function slashFifthCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const patch = Object.assign({}, src);
+  const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+  dm.rebuild(); dm.setConnected(true); dm.rebuild();
+  advance(3000);
+  const failures = [];
+  const state = () => `lit [${litPads(dm.el).join(" ")}] outlined [${litPads(dm.el, "slash").join(" ")}]`;
+  [65, 69, 72, 77].forEach(n => dm.onNote("chord", "on", n));
+  advance(500);
+  dm.onNote("chord", "off", 65); dm.onNote("chord", "on", 60);
+  advance(300);
+  const outlined = litPads(dm.el, "slash");
+  if (!litPads(dm.el).includes("F") || !["C", "Cm", "C7"].every(p => outlined.includes(p))) failures.push(`F with C added shows ${state()}, not F/C`);
+  [60, 69, 72, 77].forEach(n => dm.onNote("chord", "off", n));
+  advance(800);
+  [60, 69, 72, 77].forEach(n => dm.onNote("chord", "on", n));
+  advance(300);
+  if (litPads(dm.el, "slash").length || !litPads(dm.el).includes("F")) failures.push(`a fresh F led to C4 A4 C5 F5 shows ${state()}, not a plain F`);
+  [60, 69, 72, 77].forEach(n => dm.onNote("chord", "off", n));
+  advance(3000);
+  return { file: "slash on the fifth", failures };
+}
+
+const bad = results.concat(snapCheck(), onsetCheck(), passingCheck(), shortHoldCheck(), slashFifthCheck()).filter(r => r.failures.length);
 if (bad.length) {
   bad.forEach(r => console.error(`capture ${r.file}: ` + r.failures.slice(0, 10).join("\n  ")));
   process.exit(1);
@@ -244,3 +271,4 @@ console.log("capture F7 tap: F7's first three voices never light F, a pad lit in
 console.log("capture onset burst: a press stays on the column of its fullest reading from silence");
 console.log("capture passing lights: Dmaj7 never lights the sharp's F#m, and a G press after an F tap never relights F");
 console.log("capture short holds: F#7 from silence lights within 20 ms, and a C to Cm note stream reaches Cm");
+console.log("capture slash on the fifth: F held, then C added, outlines C (F/C); a fresh F led to the same notes is plain F");

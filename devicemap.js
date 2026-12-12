@@ -2236,7 +2236,13 @@
         if (led) {
           const home = Date.now() - pressStart < PRESS_SETTLE ? anchor : null;   // a press only while it settles
           const onHome = c => home && c.button === home.button && !!c.sharp === !!home.sharp;
-          if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash)) return out(led);
+          // A slash on the chord's own fifth (F/C, C/G, ...) keeps its pitch classes, so it reads as
+          // the plain chord too, and from silence it is one: after F/C, a plain F press is led to
+          // the same C4 A4 C5 F5. But the held chord re-voiced in place, with no new press (F held,
+          // then C added: F4 off, C4 on), is a slash being added; trust the exact reading then.
+          // Not under cantus, which re-voices a held chord from the harp.
+          const inPlace = !s.cantus && keepsChord(best) && !onsetOpen;
+          if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash && !inPlace)) return out(led);
           // (an exact reading that is a guessed sharp counts too: D+ = F#+ = A#+ has one natural
           // column, but its F#4 A#4 D5 F#5 voicing read as F#+, sharp only because the voicing
           // left nothing natural in the exact lookup)
@@ -3105,7 +3111,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r68-slash-keeps-the-chord";
+  const VERSION = "play-engine-2026-12-11-r69-slash-on-the-fifth";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 
