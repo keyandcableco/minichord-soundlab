@@ -1393,9 +1393,13 @@
     // ALWAYS rebuilt together (one helper, three call sites: init, rebuild, chordNoteOn transpose-adopt)
     // so the rhythm bases can never drift from the chord lookup they share inputs with.
     let chordLookup, lookupList, pcList, rhythmBases;
+    let chordVoiceCount = 4;   // notes in a chord voicing (the commonest size in the lookup): see VOICE_WAIT
     const rebuildLookups = () => {
       chordLookup = buildChordLookup(s); lookupList = listFromLookup(chordLookup); rhythmBases = buildRhythmBases(s);
       pcList = voiceLeadingPossible(s) ? pcListFromLookup(chordLookup) : null;
+      const sizes = new Map();
+      lookupList.forEach(e => { let n = 0; e.counts.forEach(c => { n += c; }); sizes.set(n, (sizes.get(n) || 0) + 1); });
+      chordVoiceCount = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0] || 4;
     };
     rebuildLookups();
     let held = { button: 0, type: "major", sharp: false, slash: null }; // resting harp context = B major (matches firmware fundamental=0)
@@ -1417,6 +1421,14 @@
     // read as the NATURAL, never inherit the previous chord's sharp/column context. Cleared once a
     // chord commits; a sharp ADDED to a still-live chord (F→F#, E→E#) never goes cold, so it keeps it.
     let freshChord = true;
+    // when the last chord went silent. The sharp button held across chords carries the sharp
+    // reading over a short gap between them, but a sharp read once must not license every
+    // enharmonic for the rest of the session: F pressed from silence a minute later is F.
+    let silentSince = 0;
+    const SHARP_CARRY = 1000;   // ms of silence the sharp reading survives
+    // decided once, when a chord starts from silence, so a reading cannot change between a note
+    // and the COMPLEX_HOLD re-check of it just because the clock moved on
+    let sharpCarryThisPress = false;
 
     // optional observers (the trigger system), fired at every `held` adoption
     // and on harp lights. Callback-only and silent: the golden harness creates
@@ -1444,6 +1456,7 @@
     const heldWatch = new Map();     // note → watchdog timer; force-releases a note whose note-off was missed
     let curChord = null;             // currently shown chord candidate
     let curCounts = null;            // its note multiset (Map note→count)
+    let onsSinceCounts = 0;          // chord note-ons since curCounts was taken (see the thinning guard)
     let ledNotes = null;             // the held notes of a voice-led match, low to high, else null
     // MPE (addr 110): every voice on its own member channel, with a bend sent
     // before its note-on that carries what the rounding to a semitone threw
@@ -1458,6 +1471,33 @@
     let pendingCand = null;
     let pendingTimer = null;
     const COMPLEX_HOLD = 45;
+    const ONSET_HOLD = 15;
+    // From silence the firmware sends a chord's first three voices together and the fourth 8-17 ms
+    // later. With voice leading the fourth can change the chord: a rootless Am7 came C5 E5 G5, then
+    // A5, and C lit for the moment between. A reading made before all the voices are in waits for
+    // the last one, VOICE_WAIT at most.
+    const VOICE_WAIT = 20;
+    let pendingShort = false;   // the pending hold is an ONSET_HOLD one   // longer than the gaps inside a chord's onset burst (≤ 6 ms seen)
+    // the first chord read since silence, shown or not. The firmware keeps a press on its line
+    // (current_line): changing type moves the voices, never the column. So until a chord is
+    // shown, this is where the press is, for the column hold in paintChord and for the voice-led
+    // reading in matchChord. Cleared when everything has gone silent.
+    let anchor = null;
+    // when the current press began: a chord note arriving with none held. The buttons of one press
+    // land within a few tens of ms, and that is when the halfway chords come; after PRESS_SETTLE a
+    // change of column is a change of column and shows at once (a fast rhythm before lock, legato).
+    let pressStart = 0;
+    const PRESS_SETTLE = 120;
+    // a hold that begins while the press settles ends inside it too, so its own re-read is judged
+    // by the same press: a staggered C press whose C+ waited past 120 ms was re-read as E+, the
+    // column nearest the chord before
+    let settleEnd = 0;
+    const isSettling = () => Date.now() < settleEnd;
+    // true from a press's first note until its first note-off. From silence the firmware sends the
+    // first chord as a burst of note-ons; the retunes that follow are off/on pairs. A reading taken
+    // partway through the burst is only its first few notes (D7 arriving as F#4 A4 C5 D5 reads
+    // F#° after three), so while the burst lasts a fuller reading replaces the anchor.
+    let onsetOpen = false;
     const harpLit = new Map();       // harp note → [string indices currently lit]
     const activeHarp = new Map();    // harp note → active note-on count (= physical strings sounding it)
     // the displayed harp shuffling row. Normally s.harpShuf (from the dump), but a preset
@@ -2000,9 +2040,46 @@
     }
 
     /* highlight ---------------------------------------------------------- */
+    // A pad let go fades over the chord's release (--dm-chord-fade). A pad lit only in passing goes
+    // dark at once instead: a chord from silence arrives a note at a time, so F7 (F4 A4 C5 D#5)
+    // reads F for the moment before its fourth note, and F then faded out on every F7 press, a
+    // release nobody played. When renderChord replaces the shown chord with another (notes still
+    // sounding; a release still fades), a pad it lit under FLASH ms ago gets dm-snap (transition:
+    // none) for the repaint that turns it off. lightPad stamps when a pad came on.
+    const FLASH = 60;
+    const litAt = new Map();   // pad → when renderChord lit it (pads lit continuously keep their time)
+    let wasLit = new Set();    // pads lit just before the last clearChordLit
+    const snapped = new Set();   // pads carrying dm-snap until snapTimer strips them all
+    let snapTimer = null;
     function clearChordLit() {
-      for (let col = 0; col < 7; col++) for (let row = 0; row < 3; row++) cells[col][row].classList.remove("lit", "slash");
-      sharpBtn.classList.remove("lit");
+      wasLit = new Set();
+      const pads = [sharpBtn];
+      for (let col = 0; col < 7; col++) for (let row = 0; row < 3; row++) pads.push(cells[col][row]);
+      for (const el of pads) {
+        if (el.classList.contains("lit") || el.classList.contains("slash")) wasLit.add(el);
+        el.classList.remove("lit", "slash");
+      }
+    }
+    function snapPassingPads() {   // after renderChord has lit the chord that replaced them
+      const now = Date.now();
+      let any = false;
+      wasLit.forEach(el => {
+        if (el.classList.contains("lit") || el.classList.contains("slash")) return;
+        if (now - (litAt.get(el) ?? -Infinity) < FLASH) { el.classList.add("dm-snap"); snapped.add(el); any = true; }
+      });
+      if (!any) return;
+      if (snapTimer) clearTimeout(snapTimer);
+      snapTimer = setTimeout(clearSnaps, 250);
+    }
+    function clearSnaps() {
+      if (snapTimer) { clearTimeout(snapTimer); snapTimer = null; }
+      snapped.forEach(el => el.classList.remove("dm-snap"));
+      snapped.clear();
+    }
+    function lightPad(el, cls) {   // light a pad in renderChord (see FLASH)
+      if (!wasLit.has(el)) litAt.set(el, Date.now());
+      el.classList.remove("dm-snap");
+      el.classList.add(cls);
     }
     const lexLess = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] < b[i]; } return false; };
 
@@ -2056,6 +2133,38 @@
       return kept.length ? kept : cands;
     }
 
+    /* A released note may complete the chord it was released FROM (a strum or a retrigger
+     * passing through, a type change on the same line), but it never names a chord in another
+     * column. Without this the chord just let go topped up the next one's half-arrived notes
+     * into a third chord: Fmaj7 released, Fm arriving a voice at a time, and F G# C plus the
+     * released E read E+/F, the whole E column lit. Notes that were not part of the shown chord
+     * (an arpeggio from silence, or walking into the next chord) can still complete anything. */
+    // does this reading's set of pitch classes belong to chords in more than one column? An
+    // augmented triad does (F+ = A+ = C#+), so it cannot say where a press is; a major, minor or
+    // diminished triad can. Only an unambiguous reading becomes a press's anchor.
+    // the column a tie goes to: the press's own while it settles (its first unambiguous reading),
+    // else the last one shown. After G, a B press whose B+ read {G, B, D#} on the way tied G+
+    // and B+ and went to G.
+    const refCol = () => (anchor && isSettling() ? colOf(anchor.button) : lastCol);
+    function pointsToOneColumn(r) {
+      if (!pcList) return true;
+      const pcs = new Set([...r.counts.keys()].map(pcOf));
+      const e = pcList.find(x => x.pcs.size === pcs.size && [...pcs].every(p => x.pcs.has(p)));
+      if (!e) return true;
+      const naturals = e.cands.filter(c => !c.sharp);
+      return new Set((naturals.length ? naturals : e.cands).map(c => c.button)).size <= 1;
+    }
+    const mayBorrow = (d, c) => !d.from || (d.from.button === c.button && !!d.from.sharp === !!c.sharp);
+    // does this reading borrow a note the last press let go to make a different chord? After an F
+    // tap, a G press's first note G4 with the released F4 C5 read Fsus2 and relit F; a note
+    // stream changing type (C to Cm one note at a time) does the same thing on purpose, so such a
+    // reading only waits ONSET_HOLD (see paintChord) for the rest of the press to arrive.
+    const crossBorrows = r => r.borrowed > 0
+      && [...dropped.values()].some(d => d.from && d.t <= pressStart && !sameChord(d.from, r.c));
+
+    // is this candidate the chord shown, give or take a slash?
+    const keepsChord = c => !freshChord && !!curChord
+      && c.button === curChord.button && c.type === curChord.type && !!c.sharp === !!curChord.sharp;
     function matchChord() {
       if (!heldNotes.size) return null;       // a chord needs at least one note physically held
       const exact = heldExactPcs();
@@ -2065,12 +2174,16 @@
       // lastSharp = the sharp button is still held across chords → the next enharmonic press is sharp
       // too (A#→E#→B# all read sharp, consistently). The same-column hold, by contrast, is only for a
       // sharp ADDED to a live chord (E held → E#); a FRESH natural press must NOT inherit it (E then a
-      // fresh F reads F, not E#). So gate only the column clause on freshChord.
-      const sharpAllowed = c => lastSharp || (!freshChord && lastCol != null && colOf(c.button) === lastCol);
+      // fresh F reads F, not E#). So gate only the column clause on freshChord. The sharp carry
+      // itself lapses after SHARP_CARRY of silence: before, one sharp reading (a phantom included)
+      // turned every later F into E# until the page was reloaded.
+      const sharpCarried = lastSharp && (!freshChord || sharpCarryThisPress);
+      const sharpAllowed = c => sharpCarried || (!freshChord && lastCol != null && colOf(c.button) === lastCol);
       // available notes = held (required) + recently dropped (optional, to complete a chord)
       const avail = new Map();
       heldNotes.forEach((c, n) => avail.set(n, c));
       dropped.forEach((_, n) => avail.set(n, (avail.get(n) || 0) + 1));
+      const nearCol = refCol();
       let best = null, bestCounts = null, bestScore = null;
       for (const e of lookupList) {
         if (e.counts.size < 3) continue;
@@ -2080,23 +2193,77 @@
         let ok = true, droppedUsed = 0;
         heldNotes.forEach((c, n) => { if ((e.counts.get(n) || 0) < c) ok = false; });
         if (!ok) continue;
-        e.counts.forEach((c, n) => { if ((avail.get(n) || 0) < c) ok = false; droppedUsed += Math.max(0, c - (heldNotes.get(n) || 0)); });
+        const borrowedFrom = [];
+        e.counts.forEach((c, n) => {
+          if ((avail.get(n) || 0) < c) ok = false;
+          const used = Math.max(0, c - (heldNotes.get(n) || 0));
+          droppedUsed += used;
+          if (used) borrowedFrom.push(dropped.get(n));
+        });
         if (!ok) continue;
         const newest = (lastOnNote != null && e.counts.has(lastOnNote)) ? 0 : 1;
         const cands = exactFilter(e.cands, exact);
         const hasNatural = cands.some(c => !c.sharp);
         for (const c of cands) {
           if (c.sharp && !sharpAllowed(c) && hasNatural) continue;   // enharmonic sharps need context (see above)
-          const d = lastCol == null ? 0 : Math.abs(colOf(c.button) - lastCol);
+          if (!borrowedFrom.every(d => mayBorrow(d, c))) continue;
+          const d = nearCol == null ? 0 : Math.abs(colOf(c.button) - nearCol);
           const colDist = Math.min(d, 7 - d);   // circle-of-fifths distance
           const buttons = typeRows(c.type, s).length + (c.slash ? 3 : 0);
+          // a held chord that gains or loses a slash keeps its own buttons: C+Cm held, then F
+          // added, came out D#4 F4 F#4 C5, which is Cdim/F and also a sharp C chord over F with
+          // one button fewer, and the sharp was allowed because C was the column held
+          const keeps = keepsChord(c) ? 0 : 1;
           // least greedy: fewest borrowed (dropped) notes, then fewest buttons, then newest, …
-          const score = [droppedUsed, buttons, newest, colDist, c.sharp ? 1 : 0];
+          const score = [droppedUsed, keeps, buttons, newest, colDist, c.sharp ? 1 : 0];
           if (!best || lexLess(score, bestScore)) { best = c; bestCounts = e.counts; bestScore = score; }
         }
       }
-      if (best) return { c: best, counts: bestCounts };
-      return pcList ? matchLedChord(avail, sharpAllowed, exact) : null;
+      // With voice leading ON the device picks the octaves, so an exact voicing is no evidence of
+      // the column: a led A+ came out as F4 A4 C#5 F5, F+'s own voicing, and a led B° as
+      // F4 B4 D5 F5, G7/F's. So the pitch-class reading also gets a say: it wins when it keeps the
+      // press on its own column (anchor) and the exact one doesn't, and over a slash, whose bass
+      // is only voice leading's choice of lowest note. Only when the stored setting is on: with a
+      // knob merely able to reach it, the exact voicing is still the better evidence.
+      // A reading whose pitch classes are chords in several columns (an augmented triad) says
+      // nothing about the column either, whatever its voicing, so the voice-led reading, which
+      // settles ties by the press's column or else the last one shown, decides it. A C press whose
+      // third button landed late went C7, Cm7, then E4 G#4 C5 E5, E+'s own voicing, and lit E.
+      // A press that is only an augmented chord from silence (all three buttons inside the
+      // firmware's grace) has no column of its own, so it goes to the one nearest the last chord:
+      // the columns are a circle of fifths, the commonest move. After D, A4 C#5 F5 + F4 (F+'s
+      // voicing) is A+, not F+.
+      // sharpGuess: the reading is sharp only because nothing natural fits, not because anything
+      // said the sharp is pressed (see the hold in paintChord)
+      const out = r => { if (r) { r.sharpGuess = !!r.c.sharp && !sharpAllowed(r.c); r.crossBorrow = crossBorrows(r); } return r; };
+      if (best && pcList && (s.voiceLeading || s.cantus)) {
+        const led = matchLedChord(avail, sharpAllowed, exact);
+        if (led) {
+          const home = isSettling() ? anchor : null;   // a press only while it settles
+          const onHome = c => home && c.button === home.button && !!c.sharp === !!home.sharp;
+          // A slash on the chord's own fifth (F/C, C/G, ...) keeps its pitch classes, so it reads as
+          // the plain chord too, and from silence it is one: after F/C, a plain F press is led to
+          // the same C4 A4 C5 F5. But the held chord re-voiced in place, with no new press (F held,
+          // then C added: F4 off, C4 on), is a slash being added; trust the exact reading then.
+          // Not under cantus, which re-voices a held chord from the harp.
+          // A type button pressed under a held slash re-voices in place too: Am/C to Am7/C (A5 off,
+          // G5 on) changes the type and keeps the slash.
+          const underSlash = c => !freshChord && !!curChord && !!curChord.slash && slashBtn(c) === slashBtn(curChord)
+            && c.button === curChord.button && !!c.sharp === !!curChord.sharp;
+          const inPlace = !s.cantus && !onsetOpen && (keepsChord(best) || underSlash(best));
+          if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash && !inPlace)) return out(led);
+          // (an exact reading that is a guessed sharp counts too: D+ = F#+ = A#+ has one natural
+          // column, but its F#4 A#4 D5 F#5 voicing read as F#+, sharp only because the voicing
+          // left nothing natural in the exact lookup)
+          const ambiguous = !pointsToOneColumn({ counts: bestCounts }) || (best.sharp && !sharpAllowed(best));
+          if (nearCol != null && ambiguous) {
+            const dist = c => { const d = Math.abs(colOf(c.button) - nearCol); return Math.min(d, 7 - d); };
+            if (dist(led.c) < dist(best)) return out(led);
+          }
+        }
+      }
+      if (best) return out({ c: best, counts: bestCounts, borrowed: bestScore[0] });
+      return out(pcList ? matchLedChord(avail, sharpAllowed, exact) : null);
     }
 
     // the voice-led reading: every held note is a tone of the chord, and every
@@ -2107,20 +2274,25 @@
       const heldPc = new Set(), availPc = new Set();
       heldNotes.forEach((c, n) => heldPc.add(pcOf(n)));
       avail.forEach((c, n) => availPc.add(pcOf(n)));
+      const droppedByPc = new Map();   // pitch class → the released notes that could fill it (see mayBorrow)
+      dropped.forEach((d, n) => { const p = pcOf(n); if (!droppedByPc.has(p)) droppedByPc.set(p, []); droppedByPc.get(p).push(d); });
+      const nearCol = refCol();
       let best = null, bestScore = null;
       for (const e of pcList) {
         let ok = true;
         heldPc.forEach(p => { if (!e.pcs.has(p)) ok = false; });
         if (!ok) continue;
         let borrowed = 0;
-        e.pcs.forEach(p => { if (!availPc.has(p)) ok = false; else if (!heldPc.has(p)) borrowed++; });
+        const borrowedPcs = [];
+        e.pcs.forEach(p => { if (!availPc.has(p)) ok = false; else if (!heldPc.has(p)) { borrowed++; borrowedPcs.push(p); } });
         if (!ok) continue;
         const newest = (lastOnNote != null && e.pcs.has(pcOf(lastOnNote))) ? 0 : 1;
         const cands = exactFilter(e.cands, exact);
         const hasNatural = cands.some(c => !c.sharp);
         for (const c of cands) {
           if (c.sharp && !sharpAllowed(c) && hasNatural) continue;
-          const d = lastCol == null ? 0 : Math.abs(colOf(c.button) - lastCol);
+          if (!borrowedPcs.every(p => droppedByPc.get(p).some(d => mayBorrow(d, c)))) continue;
+          const d = nearCol == null ? 0 : Math.abs(colOf(c.button) - nearCol);
           const score = [borrowed, typeRows(c.type, s).length, newest, Math.min(d, 7 - d), c.sharp ? 1 : 0];
           if (!best || lexLess(score, bestScore)) { best = c; bestScore = score; }
         }
@@ -2128,7 +2300,7 @@
       if (!best) return null;
       const counts = new Map();
       heldNotes.forEach((c, n) => counts.set(n, c));
-      return { c: best, counts, led: [...counts.keys()].sort((a, b) => a - b) };
+      return { c: best, counts, led: [...counts.keys()].sort((a, b) => a - b), borrowed: bestScore[0] };
     }
 
     function applyChord(r) {
@@ -2137,8 +2309,17 @@
       // matches nothing; the pitch-class reading would, and would redraw the note
       // list smaller each time a finger came up. Treat that like no match: keep
       // what is shown and let it fade, as an exactly matched chord does.
-      if (r && r.led && curChord && sameChord(curChord, r.c)
-          && r.led.every(n => (ledNotes ? ledNotes.indexOf(n) !== -1 : !!(curCounts && curCounts.has(n))))) r = null;
+      // The same holds for an exact reading of what is left: B+ let go G4 first, and B4 D#5 G5 is
+      // one of G+'s own voicings, so the press ended lit as G+. Notes only leaving (every held
+      // note is one the shown chord already had) never name a different chord.
+      // Only while nothing has started since the shown chord was read (a note-on is a change,
+      // not a thinning), and only from a reading of one chord's worth of voices: a transition
+      // whose new notes land before the old ones stop can be read, for a moment, as one led
+      // chord of all eight, and every later chord would then look like it was thinning.
+      const thinning = curChord && curCounts && !onsSinceCounts
+        && [...curCounts.values()].reduce((a, b) => a + b, 0) <= 4
+        && [...heldNotes].every(([n, c]) => (curCounts.get(n) || 0) >= c);
+      if (r && thinning && (r.led || !sameChord(curChord, r.c))) r = null;
       // commit r ({c,counts}) as the shown chord (r=null keeps the current one for the fade)
       if (r) {
         ledNotes = r.led || null;   // before anything below redraws the readout from it
@@ -2157,7 +2338,7 @@
           relabelHarp();
           emitChord("strong");     // live note-set match, the strongest read there is
         }
-        curCounts = r.counts;
+        curCounts = r.counts; onsSinceCounts = 0;
       }
       renderChord();
     }
@@ -2265,6 +2446,7 @@
     // instead of letting it flicker we show the controller's fingerprinted chord as a soft "slash" tint.
     function paintRhythmChord() {
       if (!rhythmChord) return;
+      clearSnaps();   // the rhythm tint keeps its own fade
       const col = colOf(rhythmChord.button);
       typeRows(rhythmChord.type, s).forEach(row => { const c = cells[col] && cells[col][row]; if (c) c.classList.add("slash"); });
       // slash chord: also tint the bass column (the split note), like the live mirror does
@@ -2286,23 +2468,24 @@
       const showing = curChord && curCounts && heldHas(curCounts);
       if (showing) {
         const col = colOf(curChord.button);
-        typeRows(curChord.type, s).forEach(row => cells[col][row].classList.add("lit"));
-        if (curChord.sharp) sharpBtn.classList.add("lit");
+        typeRows(curChord.type, s).forEach(row => lightPad(cells[col][row], "lit"));
+        if (curChord.sharp) lightPad(sharpBtn, "lit");
         // split / slash: light the whole bass column (skip any button already a chord note)
         if (curChord.slash) {
           const sc = colOf(curChord.slash.button);
           for (let row = 0; row < 3; row++) {
             const bass = cells[sc][row];
-            if (!bass.classList.contains("lit")) bass.classList.add("slash");
+            if (!bass.classList.contains("lit")) lightPad(bass, "slash");
           }
         }
+        snapPassingPads();
       }
 
       // mirror path: the live (grid/harp) detected chord drives the readout when rhythm isn't locked.
       // Use `held` (built by applyChord) so the type is barry-resolved (a Barry major reads "6", etc.).
       // Idle keeps the last chord shown (never blanks); the key is always displayed.
       if (showing) setReadoutChord(held.button, held.type, 0, held.slash ? held.slash.button : null, held.sharp);
-      if (!anyLive()) { if (curChord) emitChordOff(); curChord = null; curCounts = null; ledNotes = null; }   // chord LEAVE re-arms triggers
+      if (!anyLive()) { if (curChord) { emitChordOff(); silentSince = Date.now(); } curChord = null; curCounts = null; ledNotes = null; }   // chord LEAVE re-arms triggers
       if (dbg()) {
         const shown = (curChord && curCounts && heldHas(curCounts)) ? describeChord(curChord) : "—";
         if (shown !== lastLoggedChord) {
@@ -2318,21 +2501,58 @@
       // would clear and re-add the lit classes on all 21 pads — per note, on a
       // stream that repeats at the tempo.
       if (rhythmActive) return;
+      if (!anyLive()) anchor = null;
       const r = matchChord();
+      // only a reading the held notes make on their own can say where the press is
+      // (while the onset burst lasts, the fullest one: see onsetOpen)
+      if (r && (!anchor || onsetOpen) && !r.borrowed && pointsToOneColumn(r)) anchor = r.c;
+      const settling = isSettling();
       const isComplex = r && (r.c.slash || typeRows(r.c.type, s).length > 1);
       const alreadyShown = r && curChord && sameChord(curChord, r.c);
-      if (isComplex && !alreadyShown) {
+      // A press is never instant: its buttons land a few ms apart and the firmware moves the
+      // voices to each new type as they do, a few at a time. A halfway set can be a real chord in
+      // another column (a rootless led Cm7 is D# major; one voice of B° → B+ moved early is G7).
+      // So while the press settles, a reading that leaves its column (anchor), or adds or drops
+      // the sharp, waits like a combo does, and so does anything arriving while another reading
+      // waits: a quick simple chord must not jump the queue ahead of the combo the press is
+      // becoming.
+      const leavesHome = r && anchor && (r.c.button !== anchor.button || !!r.c.sharp !== !!anchor.sharp);
+      // A sharp reading with nothing to say the sharp is pressed, while the press's first notes
+      // are still arriving, waits too: Dmaj7 arrives F#4 A4 C#5 D5, and three notes in is F#m.
+      // Only for ONSET_HOLD, the length of a burst: a real sharp chord from silence must still
+      // show, and a quick tap of one must not vanish unshown.
+      // So does a reading that borrows from the last press (crossBorrows), for as long. A guessed
+      // sharp later in a press waits the full COMPLEX_HOLD: letting go of D+ a button at a time,
+      // the firmware retunes a voice every 14-17 ms, and D4 F4 A#4 D5 on the way reads A#.
+      // A hold that began short stays short when the next reading also only needs a short one:
+      // F#7 arriving F#4 A#4 C#5 E5 reads F# first, then F#7, both guesses.
+      let heldCount = 0; heldNotes.forEach(c => { heldCount += c; });
+      const partial = r && onsetOpen && !r.borrowed && heldCount < chordVoiceCount;
+      const shortWait = r && ((r.sharpGuess && onsetOpen) || r.crossBorrow || partial);
+      const lateGuess = r && r.sharpGuess && !onsetOpen;
+      const onlyShort = shortWait && !isComplex && !leavesHome && (!pendingCand || pendingShort);
+      // (a hold that was only waiting out the burst does not make the next reading wait as well)
+      if ((isComplex || lateGuess || (settling && (leavesHome || shortWait || (r && pendingCand && !pendingShort)))) && !alreadyShown) {
         // a NEW slash/combo, only show it once it has stayed matched for COMPLEX_HOLD ms,
         // so a transient two-column overlap during a fast change can't flash it
         if (!pendingCand || !sameChord(pendingCand, r.c)) {
           pendingCand = r.c;
+          pendingShort = !!onlyShort;
           if (pendingTimer) clearTimeout(pendingTimer);
+          const holdMs = onlyShort ? (partial ? VOICE_WAIT : ONSET_HOLD) : COMPLEX_HOLD;
+          if (settling) settleEnd = Math.max(settleEnd, Date.now() + holdMs + 1);
           pendingTimer = setTimeout(() => {
             pendingTimer = null;
-            const r2 = matchChord();
-            if (r2 && pendingCand && sameChord(r2.c, pendingCand)) applyChord(r2);
+            const want = pendingCand;
             pendingCand = null;
-          }, COMPLEX_HOLD);
+            if (rhythmActive) return;   // the rhythm owns the grid now (see setRhythmActive)
+            const r2 = matchChord();
+            if (r2 && want && sameChord(r2.c, want)) applyChord(r2);
+            // the reading can change with the clock alone (refCol, the press's home, both end at
+            // PRESS_SETTLE): read it again rather than drop it, which left the press dark until
+            // the next note
+            else if (r2) paintChord();
+          }, holdMs);
         }
         renderChord();   // keep showing the current chord (it fades if released); don't adopt yet
         return;
@@ -2354,8 +2574,12 @@
     // move a released note into the brief lookback pool, where it can still complete a strummed /
     // retriggered chord before fading over the release tail
     function dropNote(note) {
+      onsetOpen = false;
       const prev = dropped.get(note); if (prev) clearTimeout(prev.timer);
-      dropped.set(note, { timer: setTimeout(() => { dropped.delete(note); paintChord(); }, LOOKBACK) });
+      // `from` is the shown chord this note was part of when let go, else null: see mayBorrow. A
+      // note that was never part of it (an arpeggio walking into the next chord) is free to fill.
+      const from = curChord && curCounts && curCounts.has(note) ? curChord : null;
+      dropped.set(note, { from, t: Date.now(), timer: setTimeout(() => { dropped.delete(note); paintChord(); }, LOOKBACK) });
     }
 
     // (re)arm the watchdog for a held note. The device re-triggers held / rhythm chords, so an active
@@ -2371,9 +2595,11 @@
     }
     function chordNoteOn(note) {
       // cold start (nothing held, nothing in lookback) → this is a fresh chord, not a live edit
-      if (!heldNotes.size && !dropped.size) freshChord = true;
+      if (!heldNotes.size && !dropped.size) { freshChord = true; sharpCarryThisPress = Date.now() - silentSince < SHARP_CARRY; }
+      if (!heldNotes.size) { pressStart = Date.now(); settleEnd = pressStart + PRESS_SETTLE; anchor = null; onsetOpen = true; }   // a new press (see PRESS_SETTLE)
       const d = dropped.get(note); if (d) { clearTimeout(d.timer); dropped.delete(note); }
       heldNotes.set(note, (heldNotes.get(note) || 0) + 1);
+      onsSinceCounts++;
       armWatchdog(note);             // refresh the stale-note guard on every (re)trigger of this note
       lastOnNote = note;
 
@@ -2626,7 +2852,7 @@
     }
     function clear() {
       if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
-      pendingCand = null;
+      pendingCand = null; anchor = null; silentSince = 0; pressStart = 0; settleEnd = 0; sharpCarryThisPress = false; onsetOpen = false;
       dropped.forEach(d => clearTimeout(d.timer)); dropped.clear();
       heldWatch.forEach(w => clearTimeout(w)); heldWatch.clear();
       harp.classList.remove("dm-hit");
@@ -2836,7 +3062,12 @@
       on = !!on;
       if (on === rhythmActive) return;
       rhythmActive = on;
-      if (on) { scheduleTint(); }
+      if (on) {
+        // a reading still waiting out its hold would land on the rhythm's tint and announce a chord
+        if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+        pendingCand = null;
+        scheduleTint();
+      }
       else { if (tintTimer) { clearTimeout(tintTimer); tintTimer = null; } rhythmChord = null; paintChord(); }
     }
 
@@ -2902,7 +3133,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-07-01-r60-sharp-enharmonic";
+  const VERSION = "play-engine-2026-12-11-r70-review-fixes";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 

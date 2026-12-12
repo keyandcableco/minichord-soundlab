@@ -28,6 +28,21 @@ node replay.js mylog.txt  # or any capture you save from the browser console
 `run.js` uses a virtual clock (deterministic `setTimeout`/`Date.now`), so transcripts
 are byte-for-byte reproducible.
 
+## Device captures
+
+`capture.js` (part of `npm test`) replays real chord-port captures from a minichord
+on the Neon Pad preset (voice leading on) through the Play mirror, on the same kind
+of virtual clock. Each `neonpad-capture*.json` holds the notes, the gap before each
+one, a `note` on what the capture caught, and `expectColumns`: the columns played,
+in order. The check fails if any other column lights, two columns light at once, or
+the sharp lights. The synthetic checks after the captures pin down timing rules
+(holds, onsets, slashes) that the captures only hit by chance.
+
+To add a capture, record with `DeviceMap.startCapture()` / `DeviceMap.dumpLog()` in
+the browser console, convert the `MIDI chord ON/OFF` lines to
+`[gapMs, "chord", on, note]` events, and borrow the patch from `neonpad-capture.json`
+with `"patchFrom"`.
+
 ## Environment overrides
 
 - `DM=path/to/devicemap.js node run.js`: test an alternative engine build.

@@ -681,6 +681,8 @@ body.density-verbose .dm-ro-prev3 { display: none !important; }
 /* lit = currently pressed. Attack is INSTANT (transition:none on the lit/slash
    state); release fades out via the base element's transition above. */
 .dm-chord.lit, .dm-string.lit, .dm-sharp.lit, .dm-chord.slash { transition: none; }
+/* dm-snap = a pad lit only in passing (devicemap.js clearChordLit): it goes dark without the release fade */
+.dm-chord.dm-snap, .dm-sharp.dm-snap { transition: none; }
 .dm-chord.lit, .dm-string.lit, .dm-sharp.lit {
   color: #fff; font-weight: 700;
   border-color: hsl(var(--dm-hue, 210) 70% 58%);
