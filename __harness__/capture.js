@@ -184,7 +184,42 @@ function passingCheck() {
   return { file: "passing lights", failures };
 }
 
-const bad = results.concat(snapCheck(), onsetCheck(), passingCheck()).filter(r => r.failures.length);
+/* The waits above are short, and must not swallow what they wait on. F#7 from silence, arriving
+ * F#4 A#4 C#5 E5 1 ms apart, reads F# and then F#7, both sharp guesses: it lights within 20 ms.
+ * A note stream (voice leading off, each note on 40 ms, 10 ms apart) going C4 E4 G4 C5 twice and
+ * then C4 D#4 G4 C5 borrows C and G from C major for Cm: it still reaches Cm. */
+function shortHoldCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const failures = [];
+  const fresh = over => {
+    const patch = Object.assign({}, src, over);
+    const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210 });
+    dm.rebuild(); dm.setConnected(true); dm.rebuild();
+    advance(3000);
+    return dm;
+  };
+  let dm = fresh({});
+  const t0 = clock;
+  [66, 70, 73, 76].forEach((n, i) => { if (i) advance(1); dm.onNote("chord", "on", n); });
+  let litAt = null;
+  for (let k = 0; k < 60 && litAt == null; k++) { if (litPads(dm.el).includes("F7")) litAt = clock - t0; else advance(1); }
+  if (litAt == null || litAt > 20) failures.push(`F#7 from silence lit ${litAt == null ? "never" : "at " + litAt + " ms"}, not within 20 ms`);
+  [66, 70, 73, 76].forEach(n => dm.onNote("chord", "off", n));
+  advance(3000);
+  dm = fresh({ 111: 0, 115: 0 });
+  const seen = [];
+  for (const notes of [[60, 64, 67, 72], [60, 64, 67, 72], [60, 63, 67, 72], [60, 63, 67, 72]]) {
+    for (const n of notes) {
+      dm.onNote("chord", "on", n);
+      for (let k = 0; k < 40; k++) { advance(1); const l = litPads(dm.el).join(" "); if (l && seen[seen.length - 1] !== l) seen.push(l); }
+      dm.onNote("chord", "off", n); advance(10);
+    }
+  }
+  if (seen[seen.length - 1] !== "Cm") failures.push(`a C to Cm note stream lit ${seen.join(", ")}, never ending on Cm`);
+  return { file: "short holds", failures };
+}
+
+const bad = results.concat(snapCheck(), onsetCheck(), passingCheck(), shortHoldCheck()).filter(r => r.failures.length);
 if (bad.length) {
   bad.forEach(r => console.error(`capture ${r.file}: ` + r.failures.slice(0, 10).join("\n  ")));
   process.exit(1);
@@ -193,3 +228,4 @@ results.forEach(r => console.log(`capture ${r.file}: ${r.n} notes light ${r.cols
 console.log("capture F7 tap: the F lit in passing goes dark at once, and F7 still fades on release");
 console.log("capture onset burst: a press stays on the column of its fullest reading from silence");
 console.log("capture passing lights: Dmaj7 never lights the sharp's F#m, and a G press after an F tap never relights F");
+console.log("capture short holds: F#7 from silence lights within 20 ms, and a C to Cm note stream reaches Cm");

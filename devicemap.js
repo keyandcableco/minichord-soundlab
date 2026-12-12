@@ -1467,7 +1467,8 @@
     let pendingCand = null;
     let pendingTimer = null;
     const COMPLEX_HOLD = 45;
-    const ONSET_HOLD = 15;   // longer than the gaps inside a chord's onset burst (≤ 6 ms seen)
+    const ONSET_HOLD = 15;
+    let pendingShort = false;   // the pending hold is an ONSET_HOLD one   // longer than the gaps inside a chord's onset burst (≤ 6 ms seen)
     // the first chord read since silence, shown or not. The firmware keeps a press on its line
     // (current_line): changing type moves the voices, never the column. So until a chord is
     // shown, this is where the press is, for the column hold in paintChord and for the voice-led
@@ -2139,12 +2140,13 @@
       const naturals = e.cands.filter(c => !c.sharp);
       return new Set((naturals.length ? naturals : e.cands).map(c => c.button)).size <= 1;
     }
-    // A note let go before this press began belongs to the last press: it may complete that same
-    // chord again (an arpeggio, a re-strike), never another in its column. After an F tap, a G
-    // press's first note G4 with the released F4 C5 read Fsus2 and relit F.
-    const mayBorrow = (d, c) => !d.from || (d.t >= pressStart
-      ? d.from.button === c.button && !!d.from.sharp === !!c.sharp
-      : sameChord(d.from, c));
+    const mayBorrow = (d, c) => !d.from || (d.from.button === c.button && !!d.from.sharp === !!c.sharp);
+    // does this reading borrow a note the last press let go to make a different chord? After an F
+    // tap, a G press's first note G4 with the released F4 C5 read Fsus2 and relit F; a note
+    // stream changing type (C to Cm one note at a time) does the same thing on purpose, so such a
+    // reading only waits ONSET_HOLD (see paintChord) for the rest of the press to arrive.
+    const crossBorrows = r => r.borrowed > 0
+      && [...dropped.values()].some(d => d.from && d.t <= pressStart && !sameChord(d.from, r.c));
 
     function matchChord() {
       if (!heldNotes.size) return null;       // a chord needs at least one note physically held
@@ -2210,7 +2212,7 @@
       // chord from silence has nothing better than its voicing, so that still decides.
       // sharpGuess: the reading is sharp only because nothing natural fits, not because anything
       // said the sharp is pressed (see the hold in paintChord)
-      const out = r => { if (r) r.sharpGuess = !!r.c.sharp && !sharpAllowed(r.c); return r; };
+      const out = r => { if (r) { r.sharpGuess = !!r.c.sharp && !sharpAllowed(r.c); r.crossBorrow = crossBorrows(r); } return r; };
       if (best && pcList && (s.voiceLeading || s.cantus)) {
         const led = matchLedChord(avail, sharpAllowed, exact);
         if (led) {
@@ -2482,20 +2484,24 @@
       // are still arriving, waits too: Dmaj7 arrives F#4 A4 C#5 D5, and three notes in is F#m.
       // Only for ONSET_HOLD, the length of a burst: a real sharp chord from silence must still
       // show, and a quick tap of one must not vanish unshown.
-      const sharpGuessed = r && r.sharpGuess && onsetOpen;
-      const onlyGuess = sharpGuessed && !isComplex && !leavesHome && !pendingCand;
-      if ((isComplex || (settling && (leavesHome || sharpGuessed || (r && pendingCand)))) && !alreadyShown) {
+      // So does a reading that borrows from the last press (crossBorrows), for as long.
+      // A hold that began short stays short when the next reading also only needs a short one:
+      // F#7 arriving F#4 A#4 C#5 E5 reads F# first, then F#7, both guesses.
+      const shortWait = r && ((r.sharpGuess && onsetOpen) || r.crossBorrow);
+      const onlyShort = shortWait && !isComplex && !leavesHome && (!pendingCand || pendingShort);
+      if ((isComplex || (settling && (leavesHome || shortWait || (r && pendingCand)))) && !alreadyShown) {
         // a NEW slash/combo, only show it once it has stayed matched for COMPLEX_HOLD ms,
         // so a transient two-column overlap during a fast change can't flash it
         if (!pendingCand || !sameChord(pendingCand, r.c)) {
           pendingCand = r.c;
+          pendingShort = !!onlyShort;
           if (pendingTimer) clearTimeout(pendingTimer);
           pendingTimer = setTimeout(() => {
             pendingTimer = null;
             const r2 = matchChord();
             if (r2 && pendingCand && sameChord(r2.c, pendingCand)) applyChord(r2);
             pendingCand = null;
-          }, onlyGuess ? ONSET_HOLD : COMPLEX_HOLD);
+          }, onlyShort ? ONSET_HOLD : COMPLEX_HOLD);
         }
         renderChord();   // keep showing the current chord (it fades if released); don't adopt yet
         return;
@@ -3071,7 +3077,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r63-no-passing-sharp-or-borrowed-column";
+  const VERSION = "play-engine-2026-12-11-r64-short-holds-for-guesses";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 
