@@ -1488,6 +1488,11 @@
     // change of column is a change of column and shows at once (a fast rhythm before lock, legato).
     let pressStart = 0;
     const PRESS_SETTLE = 120;
+    // a hold that begins while the press settles ends inside it too, so its own re-read is judged
+    // by the same press: a staggered C press whose C+ waited past 120 ms was re-read as E+, the
+    // column nearest the chord before
+    let settleEnd = 0;
+    const isSettling = () => Date.now() < settleEnd;
     // true from a press's first note until its first note-off. From silence the firmware sends the
     // first chord as a burst of note-ons; the retunes that follow are off/on pairs. A reading taken
     // partway through the burst is only its first few notes (D7 arriving as F#4 A4 C5 D5 reads
@@ -2140,7 +2145,7 @@
     // the column a tie goes to: the press's own while it settles (its first unambiguous reading),
     // else the last one shown. After G, a B press whose B+ read {G, B, D#} on the way tied G+
     // and B+ and went to G.
-    const refCol = () => (anchor && Date.now() - pressStart < PRESS_SETTLE ? colOf(anchor.button) : lastCol);
+    const refCol = () => (anchor && isSettling() ? colOf(anchor.button) : lastCol);
     function pointsToOneColumn(r) {
       if (!pcList) return true;
       const pcs = new Set([...r.counts.keys()].map(pcOf));
@@ -2234,14 +2239,18 @@
       if (best && pcList && (s.voiceLeading || s.cantus)) {
         const led = matchLedChord(avail, sharpAllowed, exact);
         if (led) {
-          const home = Date.now() - pressStart < PRESS_SETTLE ? anchor : null;   // a press only while it settles
+          const home = isSettling() ? anchor : null;   // a press only while it settles
           const onHome = c => home && c.button === home.button && !!c.sharp === !!home.sharp;
           // A slash on the chord's own fifth (F/C, C/G, ...) keeps its pitch classes, so it reads as
           // the plain chord too, and from silence it is one: after F/C, a plain F press is led to
           // the same C4 A4 C5 F5. But the held chord re-voiced in place, with no new press (F held,
           // then C added: F4 off, C4 on), is a slash being added; trust the exact reading then.
           // Not under cantus, which re-voices a held chord from the harp.
-          const inPlace = !s.cantus && keepsChord(best) && !onsetOpen;
+          // A type button pressed under a held slash re-voices in place too: Am/C to Am7/C (A5 off,
+          // G5 on) changes the type and keeps the slash.
+          const underSlash = c => !freshChord && !!curChord && !!curChord.slash && slashBtn(c) === slashBtn(curChord)
+            && c.button === curChord.button && !!c.sharp === !!curChord.sharp;
+          const inPlace = !s.cantus && !onsetOpen && (keepsChord(best) || underSlash(best));
           if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash && !inPlace)) return out(led);
           // (an exact reading that is a guessed sharp counts too: D+ = F#+ = A#+ has one natural
           // column, but its F#4 A#4 D5 F#5 voicing read as F#+, sharp only because the voicing
@@ -2497,7 +2506,7 @@
       // only a reading the held notes make on their own can say where the press is
       // (while the onset burst lasts, the fullest one: see onsetOpen)
       if (r && (!anchor || onsetOpen) && !r.borrowed && pointsToOneColumn(r)) anchor = r.c;
-      const settling = Date.now() - pressStart < PRESS_SETTLE;
+      const settling = isSettling();
       const isComplex = r && (r.c.slash || typeRows(r.c.type, s).length > 1);
       const alreadyShown = r && curChord && sameChord(curChord, r.c);
       // A press is never instant: its buttons land a few ms apart and the firmware moves the
@@ -2530,12 +2539,20 @@
           pendingCand = r.c;
           pendingShort = !!onlyShort;
           if (pendingTimer) clearTimeout(pendingTimer);
+          const holdMs = onlyShort ? (partial ? VOICE_WAIT : ONSET_HOLD) : COMPLEX_HOLD;
+          if (settling) settleEnd = Math.max(settleEnd, Date.now() + holdMs + 1);
           pendingTimer = setTimeout(() => {
             pendingTimer = null;
-            const r2 = matchChord();
-            if (r2 && pendingCand && sameChord(r2.c, pendingCand)) applyChord(r2);
+            const want = pendingCand;
             pendingCand = null;
-          }, onlyShort ? (partial ? VOICE_WAIT : ONSET_HOLD) : COMPLEX_HOLD);
+            if (rhythmActive) return;   // the rhythm owns the grid now (see setRhythmActive)
+            const r2 = matchChord();
+            if (r2 && want && sameChord(r2.c, want)) applyChord(r2);
+            // the reading can change with the clock alone (refCol, the press's home, both end at
+            // PRESS_SETTLE): read it again rather than drop it, which left the press dark until
+            // the next note
+            else if (r2) paintChord();
+          }, holdMs);
         }
         renderChord();   // keep showing the current chord (it fades if released); don't adopt yet
         return;
@@ -2579,7 +2596,7 @@
     function chordNoteOn(note) {
       // cold start (nothing held, nothing in lookback) → this is a fresh chord, not a live edit
       if (!heldNotes.size && !dropped.size) { freshChord = true; sharpCarryThisPress = Date.now() - silentSince < SHARP_CARRY; }
-      if (!heldNotes.size) { pressStart = Date.now(); anchor = null; onsetOpen = true; }   // a new press (see PRESS_SETTLE)
+      if (!heldNotes.size) { pressStart = Date.now(); settleEnd = pressStart + PRESS_SETTLE; anchor = null; onsetOpen = true; }   // a new press (see PRESS_SETTLE)
       const d = dropped.get(note); if (d) { clearTimeout(d.timer); dropped.delete(note); }
       heldNotes.set(note, (heldNotes.get(note) || 0) + 1);
       onsSinceCounts++;
@@ -2835,7 +2852,7 @@
     }
     function clear() {
       if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
-      pendingCand = null; anchor = null; silentSince = 0; pressStart = 0; sharpCarryThisPress = false; onsetOpen = false;
+      pendingCand = null; anchor = null; silentSince = 0; pressStart = 0; settleEnd = 0; sharpCarryThisPress = false; onsetOpen = false;
       dropped.forEach(d => clearTimeout(d.timer)); dropped.clear();
       heldWatch.forEach(w => clearTimeout(w)); heldWatch.clear();
       harp.classList.remove("dm-hit");
@@ -3045,7 +3062,12 @@
       on = !!on;
       if (on === rhythmActive) return;
       rhythmActive = on;
-      if (on) { scheduleTint(); }
+      if (on) {
+        // a reading still waiting out its hold would land on the rhythm's tint and announce a chord
+        if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+        pendingCand = null;
+        scheduleTint();
+      }
       else { if (tintTimer) { clearTimeout(tintTimer); tintTimer = null; } rhythmChord = null; paintChord(); }
     }
 
@@ -3111,7 +3133,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r69-slash-on-the-fifth";
+  const VERSION = "play-engine-2026-12-11-r70-review-fixes";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 

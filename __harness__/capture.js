@@ -252,7 +252,7 @@ function slashFifthCheck() {
   const outlined = litPads(dm.el, "slash");
   if (!litPads(dm.el).includes("F") || !["C", "Cm", "C7"].every(p => outlined.includes(p))) failures.push(`F with C added shows ${state()}, not F/C`);
   [60, 69, 72, 77].forEach(n => dm.onNote("chord", "off", n));
-  advance(800);
+  advance(60);   // well inside the release tail, where voice leading still leads from F/C
   [60, 69, 72, 77].forEach(n => dm.onNote("chord", "on", n));
   advance(300);
   if (litPads(dm.el, "slash").length || !litPads(dm.el).includes("F")) failures.push(`a fresh F led to C4 A4 C5 F5 shows ${state()}, not a plain F`);
@@ -261,7 +261,58 @@ function slashFifthCheck() {
   return { file: "slash on the fifth", failures };
 }
 
-const bad = results.concat(snapCheck(), onsetCheck(), passingCheck(), shortHoldCheck(), slashFifthCheck()).filter(r => r.failures.length);
+/* Review fixes. A type button pressed under a held slash keeps the slash and the column: Am/C
+ * (A4 swapped for C4) then Am7/C (A5 for G5, so C4 C5 E5 G5) lit plain C; Dm/F to Dm7/F lit F.
+ * A press whose readings keep changing past the 120 ms settle (C4 D#4 G4 + A#4, retuned a voice
+ * every 15 ms into C+ in E+'s voicing, after Am) stays on C and lights by 150 ms; its hold used to
+ * outlast the settle and re-read it as E+. And a reading waiting out its hold when the rhythm
+ * locks never announces a chord. */
+function reviewCheck() {
+  const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
+  const failures = [];
+  const calls = [];
+  const fresh = () => {
+    const patch = Object.assign({}, src);
+    const dm = loadEngine().DeviceMap.create({ getPatch: () => patch, getHue: () => 210, onChord: c => calls.push(c) });
+    dm.rebuild(); dm.setConnected(true); dm.rebuild();
+    advance(3000);
+    return dm;
+  };
+  const on = (dm, ...ns) => ns.forEach(n => dm.onNote("chord", "on", n));
+  const off = (dm, ...ns) => ns.forEach(n => dm.onNote("chord", "off", n));
+  const state = dm => `lit [${litPads(dm.el).join(" ")}] outlined [${litPads(dm.el, "slash").join(" ")}]`;
+  for (const [name, chord, slashSwap, typeSwap, lit, outline] of [
+    ["Am/C to Am7/C", [69, 72, 76, 81], [69, 60], [81, 79], ["Am", "A7"], "C"],
+    ["Dm/F to Dm7/F", [62, 65, 69, 74], [62, 65], [74, 72], ["Dm", "D7"], "F"],
+  ]) {
+    const dm = fresh();
+    on(dm, ...chord); advance(400);
+    off(dm, slashSwap[0]); on(dm, slashSwap[1]); advance(400);
+    off(dm, typeSwap[0]); on(dm, typeSwap[1]); advance(400);
+    const pads = litPads(dm.el), outl = litPads(dm.el, "slash");
+    if (!lit.every(p => pads.includes(p)) || pads.length !== lit.length || !outl.length || !outl.every(p => p[0] === outline))
+      failures.push(`${name} shows ${state(dm)}`);
+  }
+  let dm = fresh();
+  on(dm, 69, 72, 76); advance(200); off(dm, 69, 72, 76); advance(3000);
+  const t0 = clock, seen = new Set();
+  let litAt = null;
+  const step = (dt, f) => { for (let k = 0; k < dt; k++) { advance(1); const p = litPads(dm.el); p.forEach(x => seen.add(x)); if (p.length && litAt == null) litAt = clock - t0; } if (f) f(); };
+  on(dm, 60, 63, 67); step(10, () => on(dm, 70));
+  step(25, () => { off(dm, 60); on(dm, 72); }); step(15, () => { off(dm, 63); on(dm, 64); });
+  step(15, () => { off(dm, 67); on(dm, 68); }); step(15, () => { off(dm, 70); on(dm, 76); });
+  step(300);
+  const wrong = [...seen].filter(p => p[0] !== "C");
+  if (wrong.length || litAt == null || litAt > 150) failures.push(`a C press settling into C+ lit ${[...seen].join(" ") || "nothing"}, first at ${litAt} ms`);
+  off(dm, 72, 64, 68, 76); advance(3000);
+  dm = fresh(); calls.length = 0;
+  on(dm, 60, 64, 67); advance(5); dm.setRhythmActive(true); const n0 = calls.length;
+  on(dm, 72); advance(100);
+  if (calls.length > n0) failures.push(`a C press announced ${calls.length - n0} chord(s) after the rhythm locked`);
+  return { file: "review fixes", failures };
+}
+
+const bad = results.concat(snapCheck(), onsetCheck(), passingCheck(), shortHoldCheck(), slashFifthCheck(), reviewCheck()).filter(r => r.failures.length);
 if (bad.length) {
   bad.forEach(r => console.error(`capture ${r.file}: ` + r.failures.slice(0, 10).join("\n  ")));
   process.exit(1);
@@ -272,3 +323,4 @@ console.log("capture onset burst: a press stays on the column of its fullest rea
 console.log("capture passing lights: Dmaj7 never lights the sharp's F#m, and a G press after an F tap never relights F");
 console.log("capture short holds: F#7 from silence lights within 20 ms, and a C to Cm note stream reaches Cm");
 console.log("capture slash on the fifth: F held, then C added, outlines C (F/C); a fresh F led to the same notes is plain F");
+console.log("capture review fixes: a type change under a held slash keeps both, a press settling past 120 ms stays on its column, and a rhythm lock silences a pending chord");
