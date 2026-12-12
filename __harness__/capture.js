@@ -24,6 +24,8 @@
  * neonpad-capture4.json is a longer run back and forth; letting go of D+ passed
  * through a voicing that reads A# (on the sharp), and its last D press is
  * dump2's again by another route.
+ * neonpad-capture5.json ends on an A press that was the augmented chord from
+ * its first note, in F+'s voicing: nothing in the MIDI says A but the D before it.
  *
  * Run by `npm test`. Exits non-zero on any mismatch.
  */
@@ -160,7 +162,7 @@ function onsetCheck() {
   return { file: "onset burst", failures };
 }
 
-const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json"].map(replay);
+const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json", "neonpad-capture5.json"].map(replay);
 /* Two passing lights: Dmaj7 from silence arrives F#4 A4 C#5 D5, and three notes in is F#m, on the
  * sharp only; it must not light the sharp. After an F tap, a G press 60 ms later starts with G4,
  * which with the released F4 C5 is Fsus2; it must not relight F. Every light must be D, then G. */

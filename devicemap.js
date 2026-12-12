@@ -2205,11 +2205,13 @@
       // is only voice leading's choice of lowest note. Only when the stored setting is on: with a
       // knob merely able to reach it, the exact voicing is still the better evidence.
       // A reading whose pitch classes are chords in several columns (an augmented triad) says
-      // nothing about the column either, whatever its voicing, so once the press has said where it
-      // is (an anchor, or a chord shown), the voice-led reading, which settles ties by the press's
-      // column or the one shown, decides it. A C press whose third button landed late went C7,
-      // Cm7, then E4 G#4 C5 E5, E+'s own voicing, and lit E. A press that is only an augmented
-      // chord from silence has nothing better than its voicing, so that still decides.
+      // nothing about the column either, whatever its voicing, so the voice-led reading, which
+      // settles ties by the press's column or else the last one shown, decides it. A C press whose
+      // third button landed late went C7, Cm7, then E4 G#4 C5 E5, E+'s own voicing, and lit E.
+      // A press that is only an augmented chord from silence (all three buttons inside the
+      // firmware's grace) has no column of its own, so it goes to the one nearest the last chord:
+      // the columns are a circle of fifths, the commonest move. After D, A4 C#5 F5 + F4 (F+'s
+      // voicing) is A+, not F+.
       // sharpGuess: the reading is sharp only because nothing natural fits, not because anything
       // said the sharp is pressed (see the hold in paintChord)
       const out = r => { if (r) { r.sharpGuess = !!r.c.sharp && !sharpAllowed(r.c); r.crossBorrow = crossBorrows(r); } return r; };
@@ -2223,7 +2225,7 @@
           // column, but its F#4 A#4 D5 F#5 voicing read as F#+, sharp only because the voicing
           // left nothing natural in the exact lookup)
           const ambiguous = !pointsToOneColumn({ counts: bestCounts }) || (best.sharp && !sharpAllowed(best));
-          if ((anchor || !freshChord) && nearCol != null && ambiguous) {
+          if (nearCol != null && ambiguous) {
             const dist = c => { const d = Math.abs(colOf(c.button) - nearCol); return Math.min(d, 7 - d); };
             if (dist(led.c) < dist(best)) return out(led);
           }
@@ -3084,7 +3086,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r65-guessed-sharps-wait";
+  const VERSION = "play-engine-2026-12-11-r66-cold-augmented-nearest-column";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 
