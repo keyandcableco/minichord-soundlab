@@ -2157,6 +2157,9 @@
     const crossBorrows = r => r.borrowed > 0
       && [...dropped.values()].some(d => d.from && d.t <= pressStart && !sameChord(d.from, r.c));
 
+    // is this candidate the chord shown, give or take a slash?
+    const keepsChord = c => !freshChord && !!curChord
+      && c.button === curChord.button && c.type === curChord.type && !!c.sharp === !!curChord.sharp;
     function matchChord() {
       if (!heldNotes.size) return null;       // a chord needs at least one note physically held
       const exact = heldExactPcs();
@@ -2202,8 +2205,12 @@
           const d = nearCol == null ? 0 : Math.abs(colOf(c.button) - nearCol);
           const colDist = Math.min(d, 7 - d);   // circle-of-fifths distance
           const buttons = typeRows(c.type, s).length + (c.slash ? 3 : 0);
+          // a held chord that gains or loses a slash keeps its own buttons: C+Cm held, then F
+          // added, came out D#4 F4 F#4 C5, which is Cdim/F and also a sharp C chord over F with
+          // one button fewer, and the sharp was allowed because C was the column held
+          const keeps = keepsChord(c) ? 0 : 1;
           // least greedy: fewest borrowed (dropped) notes, then fewest buttons, then newest, …
-          const score = [droppedUsed, buttons, newest, colDist, c.sharp ? 1 : 0];
+          const score = [droppedUsed, keeps, buttons, newest, colDist, c.sharp ? 1 : 0];
           if (!best || lexLess(score, bestScore)) { best = c; bestCounts = e.counts; bestScore = score; }
         }
       }
@@ -3098,7 +3105,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r67-wait-for-the-fourth-voice";
+  const VERSION = "play-engine-2026-12-11-r68-slash-keeps-the-chord";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 

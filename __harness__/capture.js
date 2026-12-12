@@ -27,6 +27,8 @@
  * neonpad-capture5.json ends on an A press that was the augmented chord from
  * its first note, in F+'s voicing: nothing in the MIDI says A but the D before it.
  * neonpad-capture6.json ends on an A press whose first three voices were C major.
+ * neonpad-capture7.json ends on C+Cm with F added, Cdim/F, whose voice-led notes
+ * are also a sharp C chord over F.
  *
  * Run by `npm test`. Exits non-zero on any mismatch.
  */
@@ -170,7 +172,7 @@ function onsetCheck() {
   return { file: "onset burst", failures };
 }
 
-const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json", "neonpad-capture5.json", "neonpad-capture6.json"].map(replay);
+const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json", "neonpad-capture5.json", "neonpad-capture6.json", "neonpad-capture7.json"].map(replay);
 /* Two passing lights: Dmaj7 from silence arrives F#4 A4 C#5 D5, and three notes in is F#m, on the
  * sharp only; it must not light the sharp. After an F tap, a G press 60 ms later starts with G4,
  * which with the released F4 C5 is Fsus2; it must not relight F. Every light must be D, then G. */
