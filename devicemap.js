@@ -2219,7 +2219,11 @@
           const home = Date.now() - pressStart < PRESS_SETTLE ? anchor : null;   // a press only while it settles
           const onHome = c => home && c.button === home.button && !!c.sharp === !!home.sharp;
           if ((onHome(led.c) && !onHome(best)) || (best.slash && !led.c.slash)) return out(led);
-          if ((anchor || !freshChord) && nearCol != null && !pointsToOneColumn({ counts: bestCounts })) {
+          // (an exact reading that is a guessed sharp counts too: D+ = F#+ = A#+ has one natural
+          // column, but its F#4 A#4 D5 F#5 voicing read as F#+, sharp only because the voicing
+          // left nothing natural in the exact lookup)
+          const ambiguous = !pointsToOneColumn({ counts: bestCounts }) || (best.sharp && !sharpAllowed(best));
+          if ((anchor || !freshChord) && nearCol != null && ambiguous) {
             const dist = c => { const d = Math.abs(colOf(c.button) - nearCol); return Math.min(d, 7 - d); };
             if (dist(led.c) < dist(best)) return out(led);
           }
@@ -2484,12 +2488,15 @@
       // are still arriving, waits too: Dmaj7 arrives F#4 A4 C#5 D5, and three notes in is F#m.
       // Only for ONSET_HOLD, the length of a burst: a real sharp chord from silence must still
       // show, and a quick tap of one must not vanish unshown.
-      // So does a reading that borrows from the last press (crossBorrows), for as long.
+      // So does a reading that borrows from the last press (crossBorrows), for as long. A guessed
+      // sharp later in a press waits the full COMPLEX_HOLD: letting go of D+ a button at a time,
+      // the firmware retunes a voice every 14-17 ms, and D4 F4 A#4 D5 on the way reads A#.
       // A hold that began short stays short when the next reading also only needs a short one:
       // F#7 arriving F#4 A#4 C#5 E5 reads F# first, then F#7, both guesses.
       const shortWait = r && ((r.sharpGuess && onsetOpen) || r.crossBorrow);
+      const lateGuess = r && r.sharpGuess && !onsetOpen;
       const onlyShort = shortWait && !isComplex && !leavesHome && (!pendingCand || pendingShort);
-      if ((isComplex || (settling && (leavesHome || shortWait || (r && pendingCand)))) && !alreadyShown) {
+      if ((isComplex || lateGuess || (settling && (leavesHome || shortWait || (r && pendingCand)))) && !alreadyShown) {
         // a NEW slash/combo, only show it once it has stayed matched for COMPLEX_HOLD ms,
         // so a transient two-column overlap during a fast change can't flash it
         if (!pendingCand || !sameChord(pendingCand, r.c)) {
@@ -3077,7 +3084,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r64-short-holds-for-guesses";
+  const VERSION = "play-engine-2026-12-11-r65-guessed-sharps-wait";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 
