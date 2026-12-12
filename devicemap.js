@@ -1393,9 +1393,13 @@
     // ALWAYS rebuilt together (one helper, three call sites: init, rebuild, chordNoteOn transpose-adopt)
     // so the rhythm bases can never drift from the chord lookup they share inputs with.
     let chordLookup, lookupList, pcList, rhythmBases;
+    let chordVoiceCount = 4;   // notes in a chord voicing (the commonest size in the lookup): see VOICE_WAIT
     const rebuildLookups = () => {
       chordLookup = buildChordLookup(s); lookupList = listFromLookup(chordLookup); rhythmBases = buildRhythmBases(s);
       pcList = voiceLeadingPossible(s) ? pcListFromLookup(chordLookup) : null;
+      const sizes = new Map();
+      lookupList.forEach(e => { let n = 0; e.counts.forEach(c => { n += c; }); sizes.set(n, (sizes.get(n) || 0) + 1); });
+      chordVoiceCount = [...sizes].sort((a, b) => b[1] - a[1])[0]?.[0] || 4;
     };
     rebuildLookups();
     let held = { button: 0, type: "major", sharp: false, slash: null }; // resting harp context = B major (matches firmware fundamental=0)
@@ -1468,6 +1472,11 @@
     let pendingTimer = null;
     const COMPLEX_HOLD = 45;
     const ONSET_HOLD = 15;
+    // From silence the firmware sends a chord's first three voices together and the fourth 8-17 ms
+    // later. With voice leading the fourth can change the chord: a rootless Am7 came C5 E5 G5, then
+    // A5, and C lit for the moment between. A reading made before all the voices are in waits for
+    // the last one, VOICE_WAIT at most.
+    const VOICE_WAIT = 20;
     let pendingShort = false;   // the pending hold is an ONSET_HOLD one   // longer than the gaps inside a chord's onset burst (≤ 6 ms seen)
     // the first chord read since silence, shown or not. The firmware keeps a press on its line
     // (current_line): changing type moves the voices, never the column. So until a chord is
@@ -2495,10 +2504,13 @@
       // the firmware retunes a voice every 14-17 ms, and D4 F4 A#4 D5 on the way reads A#.
       // A hold that began short stays short when the next reading also only needs a short one:
       // F#7 arriving F#4 A#4 C#5 E5 reads F# first, then F#7, both guesses.
-      const shortWait = r && ((r.sharpGuess && onsetOpen) || r.crossBorrow);
+      let heldCount = 0; heldNotes.forEach(c => { heldCount += c; });
+      const partial = r && onsetOpen && !r.borrowed && heldCount < chordVoiceCount;
+      const shortWait = r && ((r.sharpGuess && onsetOpen) || r.crossBorrow || partial);
       const lateGuess = r && r.sharpGuess && !onsetOpen;
       const onlyShort = shortWait && !isComplex && !leavesHome && (!pendingCand || pendingShort);
-      if ((isComplex || lateGuess || (settling && (leavesHome || shortWait || (r && pendingCand)))) && !alreadyShown) {
+      // (a hold that was only waiting out the burst does not make the next reading wait as well)
+      if ((isComplex || lateGuess || (settling && (leavesHome || shortWait || (r && pendingCand && !pendingShort)))) && !alreadyShown) {
         // a NEW slash/combo, only show it once it has stayed matched for COMPLEX_HOLD ms,
         // so a transient two-column overlap during a fast change can't flash it
         if (!pendingCand || !sameChord(pendingCand, r.c)) {
@@ -2510,7 +2522,7 @@
             const r2 = matchChord();
             if (r2 && pendingCand && sameChord(r2.c, pendingCand)) applyChord(r2);
             pendingCand = null;
-          }, onlyShort ? ONSET_HOLD : COMPLEX_HOLD);
+          }, onlyShort ? (partial ? VOICE_WAIT : ONSET_HOLD) : COMPLEX_HOLD);
         }
         renderChord();   // keep showing the current chord (it fades if released); don't adopt yet
         return;
@@ -3086,7 +3098,7 @@
     return { el: root, rebuild, onNote, onBend, setSpelling, setConnected, identifyChord, setRhythmActive, showRhythmChord, setHarpShape, spellSounding };
   }
 
-  const VERSION = "play-engine-2026-12-11-r66-cold-augmented-nearest-column";
+  const VERSION = "play-engine-2026-12-11-r67-wait-for-the-fourth-voice";
   // boot banner unless diagnostics are silenced; the version is always on window.DeviceMap.version
   try { if (logOn()) console.info("[Play] device-map engine", VERSION); } catch (e) {}
 

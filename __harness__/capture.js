@@ -26,6 +26,7 @@
  * dump2's again by another route.
  * neonpad-capture5.json ends on an A press that was the augmented chord from
  * its first note, in F+'s voicing: nothing in the MIDI says A but the D before it.
+ * neonpad-capture6.json ends on an A press whose first three voices were C major.
  *
  * Run by `npm test`. Exits non-zero on any mismatch.
  */
@@ -117,9 +118,12 @@ function replay(file) {
   return { file, n: cap.events.length, cols, failures };
 }
 
-/* An F7 from silence arrives F4 A4 C5 D#5, and reads F for the moment before D#5. The F pad it
- * lit in passing must go dark without the release fade (dm-snap), and F7 itself, let go after a
- * 30 ms tap, must still fade (no dm-snap): a release is a release however short. */
+/* An F7 from silence arrives F4 A4 C5 and then D#5: three voices first, the fourth a moment later.
+ * F, the first three alone, must never light (the engine waits for the fourth voice), and F7 must
+ * light as soon as D#5 lands. Let go after a 30 ms tap, F7 must still fade (no dm-snap): a release
+ * is a release however short. When the fourth voice is later than the wait (G7 as G4 B4 D5, then
+ * F5 25 ms on), G does light first, and must go dark without the release fade (dm-snap) when G7
+ * replaces it, and no dm-snap may be left behind afterwards. */
 function snapCheck() {
   const src = JSON.parse(fs.readFileSync(path.join(__dirname, "neonpad-capture.json"), "utf8")).patch;
   const patch = Object.assign({}, src);
@@ -129,16 +133,20 @@ function snapCheck() {
   const pad = label => { let hit = null; (function walk(el) { if (!el || hit) return; if (el.tagName === "button" && (el.textContent || "").trim() === label) hit = el; (el.nodeKids || []).forEach(walk); })(dm.el); return hit.classList._classes; };
   const failures = [];
   [65, 69, 72].forEach(n => dm.onNote("chord", "on", n));
-  if (!pad("F").has("lit")) failures.push("F4 A4 C5 did not light F");
-  advance(1); dm.onNote("chord", "on", 75);
-  if (!pad("F7").has("lit")) failures.push("F4 A4 C5 D#5 did not light F7");
-  if (!pad("F").has("dm-snap")) failures.push("F, lit for 1 ms on the way to F7, would fade");
+  let fLit = false;
+  for (let k = 0; k < 10; k++) { advance(1); if (pad("F").has("lit")) fLit = true; }
+  dm.onNote("chord", "on", 75);
+  if (fLit || pad("F").has("lit")) failures.push("F4 A4 C5 lit F on the way to F7");
+  if (!pad("F7").has("lit")) failures.push("F4 A4 C5 D#5 did not light F7 at once");
   advance(30); [65, 69, 72, 75].forEach(n => dm.onNote("chord", "off", n));
   if (pad("F7").has("lit")) failures.push("F7 still lit after release");
   if (pad("F7").has("dm-snap")) failures.push("F7, let go after a 30 ms tap, would not fade");
-  // a second snap (G7 arriving G4 B4 D5 F5 reads G first) must not leave the first one's dm-snap behind
-  advance(140); [67, 71, 74].forEach(n => dm.onNote("chord", "on", n));
-  advance(1); dm.onNote("chord", "on", 77);
+  advance(300); [67, 71, 74].forEach(n => dm.onNote("chord", "on", n));
+  advance(25);
+  if (!pad("G").has("lit")) failures.push("G4 B4 D5, with no fourth voice after 25 ms, did not light G");
+  dm.onNote("chord", "on", 77);
+  if (!pad("G7").has("lit")) failures.push("G4 B4 D5 F5 did not light G7");
+  if (!pad("G").has("dm-snap")) failures.push("G, lit for 5 ms on the way to G7, would fade");
   advance(300); [67, 71, 74, 77].forEach(n => dm.onNote("chord", "off", n));
   advance(5000);
   ["F", "G"].forEach(p => { if (pad(p).has("dm-snap")) failures.push(`${p} still carries dm-snap 5 s after the last release`); });
@@ -162,7 +170,7 @@ function onsetCheck() {
   return { file: "onset burst", failures };
 }
 
-const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json", "neonpad-capture5.json"].map(replay);
+const results = ["neonpad-capture.json", "neonpad-capture2.json", "neonpad-capture3.json", "neonpad-capture4.json", "neonpad-capture5.json", "neonpad-capture6.json"].map(replay);
 /* Two passing lights: Dmaj7 from silence arrives F#4 A4 C#5 D5, and three notes in is F#m, on the
  * sharp only; it must not light the sharp. After an F tap, a G press 60 ms later starts with G4,
  * which with the released F4 C5 is Fsus2; it must not relight F. Every light must be D, then G. */
@@ -230,7 +238,7 @@ if (bad.length) {
   process.exit(1);
 }
 results.forEach(r => console.log(`capture ${r.file}: ${r.n} notes light ${r.cols}, the columns played, one at a time and never the sharp`));
-console.log("capture F7 tap: the F lit in passing goes dark at once, and F7 still fades on release");
+console.log("capture F7 tap: F7's first three voices never light F, a pad lit in passing goes dark at once, and F7 still fades on release");
 console.log("capture onset burst: a press stays on the column of its fullest reading from silence");
 console.log("capture passing lights: Dmaj7 never lights the sharp's F#m, and a G press after an F tap never relights F");
 console.log("capture short holds: F#7 from silence lights within 20 ms, and a C to Cm note stream reaches Cm");
