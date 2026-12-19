@@ -226,8 +226,42 @@ const SHARED_PRESETS = [
     return best;
   }
 
+  // The preset's own name, kept in the preset from firmware 50: two letters to
+  // each of the twelve settings from 290, the first in the low seven bits,
+  // plain ASCII, the first control character (0) ending it. The firmware only
+  // keeps it; minicontrol and minictl read and write it the same way
+  // (presetName / setPresetName in minicontrol's index.js). A dump without
+  // page 1 has nothing there, and reads as "".
+  const NAME_FIRST = 290, NAME_SLOTS = 12, NAME_LENGTH = 2 * NAME_SLOTS;
+  // what a name can be on the minichord: plain letters (accents taken off), at most 24
+  function plainName(text) {
+    return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\x20-\x7e]/g, "").replace(/\s+/g, " ").trim().slice(0, NAME_LENGTH);
+  }
+  function storedName(values) {
+    if (!values) return "";
+    let out = "";
+    for (let k = 0; k < NAME_SLOTS; k++) {
+      const v = values[NAME_FIRST + k] || 0;
+      for (const c of [v & 127, (v >> 7) & 127]) {
+        if (c < 32) return out.trim();
+        out += String.fromCharCode(c);
+      }
+    }
+    return out.trim();
+  }
+  function setStoredName(values, name) {
+    const s = plainName(name);
+    for (let k = 0; k < NAME_SLOTS; k++) {
+      const first = s.charCodeAt(2 * k) || 0, second = s.charCodeAt(2 * k + 1) || 0;
+      values[NAME_FIRST + k] = first ? first + 128 * second : 0;
+    }
+    return values;
+  }
+
   window.PresetMatch = {
     identify, closest, decode, encode, setCustom,
+    storedName, setStoredName, plainName, NAME_FIRST, NAME_SLOTS,
     get MATCH_ADDRS() { return matchAddrs(); },
     get all() { return allPresets(); },
     get custom() { return CUSTOM.slice(); },
