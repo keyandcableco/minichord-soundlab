@@ -63,6 +63,8 @@ class MiniChordController {
       // together they tell a bank being loaded from the device reporting its state
       this.dumpRequestedAt = 0;
       this.lastDumpBank = null;
+      // true while banks are written (writeBank in soundlab.js): no dump re-centres then
+      this.writingBanks = false;
       this.json_reference="../json/minichord.json";
     }
 
@@ -238,12 +240,17 @@ class MiniChordController {
         // knobs took over again, an audible blip on every double tap. So only
         // a dump this app asked for, or one carrying a different bank (the
         // preset buttons), is a bank load. A report is read and left alone.
+        //
+        // Nor while banks are being written: the dump of a bank loaded to be
+        // written can come after that bank's values have gone out, or a bank or
+        // two later still, and re-centring then went into the bank about to be
+        // saved, over its own volumes and knob positions.
         const solicited = this.dumpRequestedAt && (Date.now() - this.dumpRequestedAt < 2000);
         const newBank = this.lastDumpBank !== processedData.bankNumber;
         this.dumpRequestedAt = 0;
         this.lastDumpBank = processedData.bankNumber;
         processedData.report = !solicited && !newBank;
-        if (!processedData.report) {
+        if (!processedData.report && !this.writingBanks) {
           for (const i of this.potentiometer_memory_adress) {
             this.sendParameter(i, 512);
             processedData.parameters[i] = 512;
@@ -416,6 +423,11 @@ class MiniChordController {
     // end.
     readBank(bankNumber, timeoutMs, quiet) {
       if (!this.device) return Promise.reject(new Error("not connected"));
+      // A dump held for its page 1 is from before this load. Of the bank asked
+      // for, when that is the live one, it would pass for the bank's own, but
+      // shows the settings as they stand: re-centred, or edited and not saved.
+      // One still to come is replaced by the load's own dump before its page 1.
+      this.dropPendingDump();
       return new Promise((resolve, reject) => {
         const previous = this.onDataReceived;
         let settled = false;

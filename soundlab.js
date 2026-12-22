@@ -5754,13 +5754,7 @@
     for (let n = 0; n < dirty.length; n++) {
       const i = dirty[n];
       if (onProgress) onProgress(n, dirty.length);
-      const values = bankState.slots[i].values;
-      controller.loadBank(i);
-      await new Promise(r => setTimeout(r, 60));
-      await writeBankValues(values);
-      await new Promise(r => setTimeout(r, 40));
-      controller.saveCurrentSettings(i);
-      await new Promise(r => setTimeout(r, 120));
+      await writeBank(i, bankState.slots[i].values);
       bankState.slots[i].dirty = false;
       if (bankState.original) bankState.original[i] = bankState.slots[i].values.slice();
     }
@@ -5780,6 +5774,25 @@
       if (changed) bankNamesSet(typed);
     }
     return dirty.length;
+  }
+
+  // Load a bank, write its values and save it (with `tuning`, if given, as its
+  // master tuning). The load is reported whenever the minichord gets to it,
+  // often after the values have gone out, so the re-centring a bank load
+  // brings is off throughout: see writingBanks in the controller.
+  async function writeBank(bank, values, tuning) {
+    controller.writingBanks = true;
+    try {
+      controller.loadBank(bank);
+      await new Promise(r => setTimeout(r, 60));
+      await writeBankValues(values);
+      if (tuning != null) controller.sendParameter(109, tuning);
+      await new Promise(r => setTimeout(r, 40));
+      controller.saveCurrentSettings(bank);
+      await new Promise(r => setTimeout(r, 120));                       // the write is to flash
+    } finally {
+      controller.writingBanks = false;
+    }
   }
 
   // A bank's values into the live settings, ready to save: page 0, and page 1
@@ -6389,8 +6402,6 @@
       const entry = data.banks[i];
       if (entry.bank == null || !Array.isArray(entry.values)) continue;
       if (onProgress) onProgress(i, data.banks.length);
-      controller.loadBank(entry.bank);
-      await new Promise(r => setTimeout(r, 60));
       // addresses 0 and 1 are the file marker and the bank number, not settings;
       // page 1 goes too where the file and the minichord both have it
       let values = entry.values;
@@ -6407,15 +6418,12 @@
       const inBank = namesOnDevice() && window.PresetMatch.storedName(values);
       if (inBank) restoredNames[entry.bank] = "";
       else if (typeof entry.name === "string") restoredNames[entry.bank] = entry.name;
-      await writeBankValues(values);
       // Backups from test firmware that kept master tuning as device state, at
       // address 255, carry the live tuning in every bank and nothing at 109.
       // Give each such bank that tuning, so a tuned device stays tuned.
       const legacyTuning = entry.values[255];
-      if (!entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460) controller.sendParameter(109, legacyTuning);
-      await new Promise(r => setTimeout(r, 40));
-      controller.saveCurrentSettings(entry.bank);
-      await new Promise(r => setTimeout(r, 120));                       // the write is to flash
+      const tuned = !entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460;
+      await writeBank(entry.bank, values, tuned ? legacyTuning : null);
     }
     bankNamesSet(restoredNames);
     bankCacheStale();   // every bank written: a bank sheet read before is out of date

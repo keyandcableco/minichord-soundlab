@@ -17,6 +17,10 @@
  *   6. which addresses a bank write carries (controller.writable)
  *   7. the locks (firmware 76+): asked for once a connection, read from the
  *      7D 6C reply, asked again by refreshLocks, and never written
+ *   8. a bank load's dump re-centres 2-6, but not while banks are written,
+ *      when it would land in the bank about to be saved
+ *   9. a dump of the live settings, on its way when a walk starts, isn't read
+ *      as what the bank holds
  *
  * Run by `npm test`. Exits non-zero on any failure.
  */
@@ -83,7 +87,7 @@ check(PM.storedName(PM.setStoredName([], "y".repeat(30))) === "y".repeat(24), "a
 const SIZE = 512, PAGE = 256;
 // Messages are handled one at a time, in the order they arrive, each after
 // `latency` ms (loads after `loadLatency`), as the firmware's loop takes them.
-function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLatency = 20, locks = [109] }) {
+function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLatency = 20, locks = [109], stored = false }) {
   let current = 0, busyUntil = 0;
   // each bank carries its number on both pages, so a page 1 paired with the
   // wrong page 0 is unmistakable; each has a name
@@ -93,6 +97,7 @@ function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLat
     PM.setStoredName(v, "Bank " + (b + 1) + " name");
     return v;
   });
+  const saved = stored && banks.map(v => v.slice());   // what a load brings back, where writes are to stay unsaved
   const sent = [];
   const page0 = bank => {
     const d = [0xF0];
@@ -109,7 +114,7 @@ function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLat
   const handle = bytes => {
     if (bytes[1] !== 0 || bytes[2] !== 0) { banks[current][bytes[1] + bytes[2] * 128] = bytes[3] + bytes[4] * 128; return; }
     const cmd = bytes[3];
-    if (cmd === 4) { current = bytes[4]; page0(current); }
+    if (cmd === 4) { current = bytes[4]; if (saved) banks[current] = saved[current].slice(); page0(current); }
     else if (cmd === 0) page0(current);
     else if (cmd === 7 && bytes[4] === 1 && firmware >= 31 && answersPage1) page1(current);
     else if (cmd === 9 && firmware >= 76) {
@@ -251,9 +256,45 @@ async function walk(opts) {
     check(old !== null, "firmware without locks resolves at once");
   }
 
+  /* ---- 8. no re-centring while banks are written ------------------------------- */
+  for (const writing of [false, true]) {
+    clock = 0; timers = [];
+    const ctrl = new Controller();
+    // the load takes longer than the 60 ms a bank write waits, as on hardware
+    const dev = makeDevice(ctrl, { firmware: 135, latency: 1, loadLatency: 120 });
+    ctrl.device = dev;
+    const own = [31, 72, 111, 333, 999];
+    ctrl.writingBanks = writing;
+    ctrl.loadBank(4);
+    run(60);
+    own.forEach((v, k) => ctrl.sendParameter(2 + k, v));
+    run(400);
+    const kept = own.every((v, k) => dev.banks[4][2 + k] === v);
+    if (writing) check(kept, `a bank written keeps its own 2-6 (got ${dev.banks[4].slice(2, 7)})`);
+    else check(dev.banks[4].slice(2, 7).join() === "50,50,512,512,512", `a bank loaded otherwise is re-centred as before (got ${dev.banks[4].slice(2, 7)})`);
+  }
+
+  /* ---- 9. a dump on its way before a walk ---------------------------------------- */
+  // the live settings differ from the saved ones; `lead` is how far the dump
+  // asked for before has got: not sent yet, or here and held for its page 1
+  for (const lead of [0, 25]) {
+    clock = 0; timers = [];
+    const ctrl = new Controller();
+    const dev = makeDevice(ctrl, { firmware: 135, stored: true });
+    ctrl.device = dev;
+    ctrl.has_locks = true;
+    ctrl.sendParameter(30, 4321);   // an edit, not saved
+    ctrl.requestCurrentData();
+    run(20 + lead);
+    let v = null;
+    ctrl.readBank(0, 3000, true).then(r => { v = r; });
+    for (let t = 0; t < 400 && !v; t++) { run(5); await null; }
+    check(v && v[30] === 1000 && v[4] === 1000, `a dump on its way before a walk (${lead} ms in) isn't taken for the saved bank (got ${v && v[30]}, ${v && v[4]})`);
+  }
+
   if (failures) {
     console.error(`\nFAIL: page 1 and names, ${failures} check(s) failed.`);
     process.exit(1);
   }
-  console.log("page 1: names match minicontrol's encoding; bank walks read 512 with each bank's own page 1, and 256 where there is no page 1 or it never comes; locked settings are read and never written");
+  console.log("page 1: names match minicontrol's encoding; bank walks read 512 with each bank's own page 1, and 256 where there is no page 1 or it never comes; locked settings are read and never written; a bank written keeps its own volumes and knob positions");
 })();
