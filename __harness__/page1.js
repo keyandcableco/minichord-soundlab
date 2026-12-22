@@ -15,6 +15,8 @@
  *   4. firmware that should answer but doesn't: page 0 goes on alone
  *   5. a page 1 the minichord sends unasked goes to onPageReceived
  *   6. which addresses a bank write carries (controller.writable)
+ *   7. the locks (firmware 76+): asked for once a connection, read from the
+ *      7D 6C reply, asked again by refreshLocks, and never written
  *
  * Run by `npm test`. Exits non-zero on any failure.
  */
@@ -81,7 +83,7 @@ check(PM.storedName(PM.setStoredName([], "y".repeat(30))) === "y".repeat(24), "a
 const SIZE = 512, PAGE = 256;
 // Messages are handled one at a time, in the order they arrive, each after
 // `latency` ms (loads after `loadLatency`), as the firmware's loop takes them.
-function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLatency = 20 }) {
+function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLatency = 20, locks = [109] }) {
   let current = 0, busyUntil = 0;
   // each bank carries its number on both pages, so a page 1 paired with the
   // wrong page 0 is unmistakable; each has a name
@@ -110,6 +112,12 @@ function makeDevice(ctrl, { firmware, answersPage1 = true, latency = 20, loadLat
     if (cmd === 4) { current = bytes[4]; page0(current); }
     else if (cmd === 0) page0(current);
     else if (cmd === 7 && bytes[4] === 1 && firmware >= 31 && answersPage1) page1(current);
+    else if (cmd === 9 && firmware >= 76) {
+      const all = [244, 384, ...locks], d = [0xF0, 0x7D, 0x6C, all.length];
+      all.forEach(a => d.push(a % 128, Math.floor(a / 128)));
+      d.push(0xF7);
+      ctrl.routeMessage("chord", { data: d });
+    }
   };
   return {
     banks, sent,
@@ -153,8 +161,10 @@ async function walk(opts) {
       check(v[310] === 1000 + b, `${sc.name}: bank ${b}'s page 1 is its own (got ${v[310]})`);
       check(PM.storedName(v) === "Bank " + (b + 1) + " name", `${sc.name}: bank ${b}'s name reads back (got "${PM.storedName(v)}")`);
       check(v[7] === 135, `${sc.name}: bank ${b} records the firmware at address 7 (got ${v[7]})`);
+      check(v[1] === b, `${sc.name}: bank ${b} records its bank number at address 1 (got ${v[1]})`);
     });
     check(ctrl.keepsNames(135) && !ctrl.keepsNames(49), `${sc.name}: names kept from firmware 50`);
+    check(ctrl.has_locks && ctrl.locks.has(109) && ctrl.locks.has(244) && ctrl.locks.has(384), `${sc.name}: the locks were asked for and read (got ${[...ctrl.locks]})`);
   }
 
   /* ---- 3. firmware without page 1 ------------------------------------------ */
@@ -164,6 +174,7 @@ async function walk(opts) {
     check(!ctrl.has_page1, "firmware 9: no page 1");
     check(got.every(g => g.v && g.v.length === PAGE && g.v[10] === 1000 + g.b), "firmware 9: each bank reads its own 256");
     check(!ctrl.keepsNames(9), "firmware 9 keeps no names");
+    check(!dev.sent.some(m => m[1] === 0 && m[2] === 0 && m[3] === 9), "firmware 9 is never asked for its locks");
   }
 
   /* ---- 4. page 1 asked for, never answered --------------------------------- */
@@ -207,9 +218,42 @@ async function walk(opts) {
     check(!ctrl.writable(512), "nothing past 511");
   }
 
+  /* ---- 7. the locks ---------------------------------------------------------- */
+  {
+    clock = 0; timers = [];
+    const ctrl = new Controller();
+    const dev = makeDevice(ctrl, { firmware: 135, locks: [109, 32] });
+    ctrl.device = dev;
+    let done = null;
+    ctrl.readBank(0, 3000, true).then(v => { done = v; });
+    for (let t = 0; t < 400 && !done; t++) { run(5); await null; }
+    for (let t = 0; t < 40; t++) { run(5); await null; }   // the locks' answer, after the dump
+    const asked = dev.sent.filter(m => m[1] === 0 && m[2] === 0 && m[3] === 9).length;
+    check(asked === 1, `the locks are asked for once (asked ${asked} times)`);
+    check(!ctrl.writable(109) && !ctrl.writable(32) && ctrl.writable(31), "a locked address isn't written, its neighbours are");
+    // a lock set since (from minicontrol, say): refreshLocks asks again and waits for it
+    dev.sent.length = 0;
+    const later = makeDevice(ctrl, { firmware: 135, locks: [109, 32, 30] });
+    ctrl.device = later;
+    let got = null;
+    ctrl.refreshLocks(135).then(l => { got = l; });
+    for (let t = 0; t < 200 && !got; t++) { run(5); await null; }
+    check(got && got.has(30) && !ctrl.writable(30), "refreshLocks reads a lock set since");
+    // one that never answers: refreshLocks gives up and keeps what it knew
+    ctrl.device = { send() {} };
+    let gaveUp = null;
+    ctrl.refreshLocks(135, 300).then(l => { gaveUp = l; });
+    for (let t = 0; t < 100 && !gaveUp; t++) { run(5); await null; }
+    check(gaveUp && gaveUp.has(30), "an unanswered refresh resolves with the locks known");
+    let old = null;
+    ctrl.refreshLocks(75).then(l => { old = l; });
+    await null; await null;
+    check(old !== null, "firmware without locks resolves at once");
+  }
+
   if (failures) {
     console.error(`\nFAIL: page 1 and names, ${failures} check(s) failed.`);
     process.exit(1);
   }
-  console.log("page 1: names match minicontrol's encoding; bank walks read 512 with each bank's own page 1, and 256 where there is no page 1 or it never comes");
+  console.log("page 1: names match minicontrol's encoding; bank walks read 512 with each bank's own page 1, and 256 where there is no page 1 or it never comes; locked settings are read and never written");
 })();

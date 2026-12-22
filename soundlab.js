@@ -5043,7 +5043,12 @@
   function sendPresetToDevice(vals, name) {
     if (!controller || !controller.isConnected()) return false;
     for (let a = 2; a < vals.length && a < controller.parameter_size; a++) {
-      if (controller.writable(a)) controller.sendParameter(a, vals[a]);
+      if (!controller.writable(a)) continue;
+      // A preset code carries 0 for master tuning (where the player is tuned,
+      // not what the preset is), which the firmware plays as 440 Hz: sent, it
+      // would undo the player's tuning, on every bank where it is locked.
+      if (a === MASTER_TUNING_ADDR && !vals[a]) continue;
+      controller.sendParameter(a, vals[a]);
     }
     if (namesOnDevice() && window.PresetMatch) {
       const named = window.PresetMatch.setStoredName([], name || "");
@@ -5055,6 +5060,8 @@
     controller.sendParameter(0, 0);   // apply + request a fresh dump
     return true;
   }
+
+  const MASTER_TUNING_ADDR = 109;
 
   // Whether the connected minichord keeps each preset's name in the preset
   // (firmware 50+, read through page 1). Then the name belongs to the bank's
@@ -5743,6 +5750,7 @@
     bankState.slots.forEach((slot, i) => { if (slot.dirty) dirty.push(i); });
     if (!dirty.length) return 0;
     const startingBank = controller.getDeviceInfo().activeBankNumber;
+    await controller.refreshLocks(deviceFirmware);   // writes leave the locked settings alone
     for (let n = 0; n < dirty.length; n++) {
       const i = dirty[n];
       if (onProgress) onProgress(n, dirty.length);
@@ -6376,6 +6384,7 @@
     if (!data || !Array.isArray(data.banks)) throw new Error("not a minichord backup file");
     const startingBank = controller.getDeviceInfo().activeBankNumber;
     const restoredNames = bankNamesGet();
+    await controller.refreshLocks(deviceFirmware);   // writes leave the locked settings alone
     for (let i = 0; i < data.banks.length; i++) {
       const entry = data.banks[i];
       if (entry.bank == null || !Array.isArray(entry.values)) continue;

@@ -33,6 +33,15 @@ class MiniChordController {
       this.pendingTimer = null;
       this.page1_wait_ms = 500;    // page 0 goes on alone if page 1 doesn't come by then
       this.onPageReceived = null;  // (values by address, bank) for a page 1 with no dump held for it
+      // The locks (firmware 76): settings the minichord keeps as its own,
+      // whatever preset is loaded (master tuning, by default), reported on
+      // control command 9 as 7D 6C, a count, then two bytes an address, 244 and
+      // 384 first. A preset or bank written from here leaves them alone: one
+      // written lands on the instrument, so on every bank.
+      this.locks = new Set();
+      this.has_locks = false;      // whether the minichord answered for its locks
+      this.locks_version = 76;
+      this.locksWaiters = [];      // refreshLocks() calls waiting on the answer
       this.color_hue_sysex_adress = 20;
       this.base_adress_rythm = 220;
       this.potentiometer_memory_adress = [4, 5, 6];
@@ -131,6 +140,8 @@ class MiniChordController {
         this.device = false;
         this.dropPendingDump();
         this.has_page1 = false;
+        this.has_locks = false;
+        this.locks = new Set();
         if (this.onConnectionChange) {
           this.onConnectionChange(false, "> minichord disconnected, please reconnect");
         }
@@ -148,6 +159,8 @@ class MiniChordController {
       const d = midiMessage.data;
       if (!d) return;
       if (d.length === this.parameter_size * 2 + 2) { this.processCurrentData(midiMessage); return; }
+      // the locked addresses: F0 7D 6C <count>, two bytes an address, F7
+      if (d.length >= 4 && d[1] === 0x7D && d[2] === 0x6C) { this.processLocks(d); return; }
       // a page past 0: F0 7D 6D <page>, two bytes a setting, F7
       if (d.length === this.page_size * 2 + 5 && d[1] === 0x7D && d[2] === 0x6D) { this.processPage(d); return; }
       if (d.length < 3) return;
@@ -209,6 +222,7 @@ class MiniChordController {
         // and the firmware version where the bank has it, so a backup records
         // the firmware it came from (minicontrol reads it there)
         processedData.rawParameters[this.firmware_adress] = processedData.firmwareVersion;
+        processedData.rawParameters[1] = processedData.bankNumber;   // as the bank stores it, and minicontrol's backups have it
 
         // Re-centre the pot pickup memory (addrs 4-6) and section volumes (2-3)
         // when a bank is being loaded: a stale saved pot position would
@@ -295,7 +309,47 @@ class MiniChordController {
     }
 
     deliverDump(processedData) {
+      if (processedData.firmwareVersion < this.locks_version) { this.has_locks = false; this.locks = new Set(); }
+      else if (!this.has_locks) this.requestLocks();
       if (this.onDataReceived) this.onDataReceived(processedData);
+    }
+
+    // The locked addresses (control command 9), and the instrument's two.
+    processLocks(d) {
+      const n = d[3];
+      const locks = new Set();
+      for (let i = 0; i < n && 5 + 2 * i < d.length; i++) locks.add(d[4 + 2 * i] + 128 * d[5 + 2 * i]);
+      this.locks = locks;
+      this.has_locks = true;
+      const waiting = this.locksWaiters;
+      this.locksWaiters = [];
+      waiting.forEach(fn => fn(locks));
+    }
+
+    requestLocks() {
+      if (!this.device) return false;
+      this.device.send([0xF0, 0, 0, 9, 0, 0xF7]);
+      return true;
+    }
+
+    // Ask for the locks again and resolve once they come (or after waitMs with
+    // the ones known): before a bank write, since a lock can have been set
+    // since (from minicontrol, say). Firmware without locks resolves at once.
+    refreshLocks(firmwareVersion, waitMs) {
+      if (!this.device || !(firmwareVersion >= this.locks_version)) return Promise.resolve(this.locks);
+      return new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(this.locks); } };
+        this.locksWaiters.push(finish);
+        setTimeout(finish, waitMs || 500);
+        this.requestLocks();
+      });
+    }
+
+    // What a preset or bank written from here leaves as it is: the
+    // instrument's own settings, and its locks.
+    leavesAlone(address) {
+      return this.instrument_adresses.includes(address) || this.locks.has(address);
     }
 
     // Ask for a page past 0 (control command 7).
@@ -305,12 +359,12 @@ class MiniChordController {
       return true;
     }
 
-    // Whether a bank write should carry this address: not the bank number or
-    // the marker (0, 1), not reserved, page 1 only to firmware that has it, and
-    // not a setting that belongs to the instrument.
+    // Whether a bank or preset write should carry this address: not the bank
+    // number or the marker (0, 1), not reserved, page 1 only to firmware that
+    // has it, and not a setting of the instrument's own or locked.
     writable(address) {
       if (address < 2 || address >= this.full_size) return false;
-      if (this.reserved_adresses.includes(address) || this.instrument_adresses.includes(address)) return false;
+      if (this.reserved_adresses.includes(address) || this.leavesAlone(address)) return false;
       return address < this.page_size || this.has_page1;
     }
 
