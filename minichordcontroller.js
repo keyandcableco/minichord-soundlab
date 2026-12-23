@@ -6,11 +6,42 @@
  * commands, and reports state through callbacks (onConnectionChange,
  * onDataReceived). Wire format: each value travels as two 7-bit bytes
  * (low % 128, high / 128); float parameters are scaled ×100 by the caller.
+ *
+ * Two pages: from firmware 31 a bank holds 512 settings. Page 0 (0-255) is the
+ * dump every firmware sends, recognised by its length alone. Page 1 (256-511)
+ * comes only when asked (control command 7), headed F0 7D 6D <page>, so a
+ * tool that knows only page 0 drops it. This controller asks for page 1 after
+ * each page-0 dump from such firmware and holds the dump until it comes, so
+ * onDataReceived (and readBank) see the whole bank at once. 290-301 hold the
+ * preset's name from firmware 50 (PresetMatch.storedName).
  * ========================================================================== */
 class MiniChordController {
     constructor() {
       this.device = false;
-      this.parameter_size = 256;
+      this.parameter_size = 256;   // page 0: the dump every firmware sends, and its length
+      this.page_size = 256;
+      this.full_size = 512;        // both pages, from page1_version
+      this.page1_version = 31;     // firmware with page 1 (raw address-7 value, as firmwareVersion)
+      this.names_version = 50;     // firmware that keeps the preset's name in 290-301
+      // never written: their low byte would be a universal SysEx id (0x7E, 0x7F)
+      this.reserved_adresses = [382, 383, 510, 511];
+      // settings that belong to the instrument, not the preset: USB audio and
+      // upside down (the firmware's pop leaves them alone too), as minicontrol
+      this.instrument_adresses = [244, 384];
+      this.has_page1 = false;      // whether the minichord answered for page 1
+      this.pendingDump = null;     // a page-0 dump held for its page 1
+      this.pendingTimer = null;
+      this.page1_wait_ms = 500;    // page 0 goes on alone if page 1 doesn't come by then
+      this.onPageReceived = null;  // (values by address, bank) for a page 1 with no dump held for it
+      // The locks (firmware 76): settings the minichord keeps as its own,
+      // whatever preset is loaded (master tuning, by default), reported on
+      // control command 9 as 7D 6C, a count, then two bytes an address, 244 and
+      // 384 first. A preset or bank written from here leaves them alone: one
+      // written lands on the instrument, so on every bank.
+      this.locks = new Set();
+      this.has_locks = false;      // whether the minichord answered for its locks
+      this.locks_version = 76;
+      this.locksWaiters = [];      // refreshLocks() calls waiting on the answer
       this.color_hue_sysex_adress = 20;
       this.base_adress_rythm = 220;
       this.potentiometer_memory_adress = [4, 5, 6];
@@ -32,6 +63,8 @@ class MiniChordController {
       // together they tell a bank being loaded from the device reporting its state
       this.dumpRequestedAt = 0;
       this.lastDumpBank = null;
+      // true while banks are written (writeBank in soundlab.js): no dump re-centres then
+      this.writingBanks = false;
       this.json_reference="../json/minichord.json";
     }
 
@@ -107,6 +140,10 @@ class MiniChordController {
       if (event.port.state === "disconnected" && this.device !== false && (event.port.name === "minichord Port 1" || event.port.name === "minichord")) {
         console.log(">> minichord was disconnected");
         this.device = false;
+        this.dropPendingDump();
+        this.has_page1 = false;
+        this.has_locks = false;
+        this.locks = new Set();
         if (this.onConnectionChange) {
           this.onConnectionChange(false, "> minichord disconnected, please reconnect");
         }
@@ -124,6 +161,10 @@ class MiniChordController {
       const d = midiMessage.data;
       if (!d) return;
       if (d.length === this.parameter_size * 2 + 2) { this.processCurrentData(midiMessage); return; }
+      // the locked addresses: F0 7D 6C <count>, two bytes an address, F7
+      if (d.length >= 4 && d[1] === 0x7D && d[2] === 0x6C) { this.processLocks(d); return; }
+      // a page past 0: F0 7D 6D <page>, two bytes a setting, F7
+      if (d.length === this.page_size * 2 + 5 && d[1] === 0x7D && d[2] === 0x6D) { this.processPage(d); return; }
       if (d.length < 3) return;
       const status = d[0] & 0xF0;
       const channel = (d[0] & 0x0F) + 1;   // 1-16, as the device numbers them
@@ -180,6 +221,10 @@ class MiniChordController {
         // re-centring below overwrites addresses 2-6. Backups need what the
         // bank actually holds, not the re-centred values.
         processedData.rawParameters = processedData.parameters.slice();
+        // and the firmware version where the bank has it, so a backup records
+        // the firmware it came from (minicontrol reads it there)
+        processedData.rawParameters[this.firmware_adress] = processedData.firmwareVersion;
+        processedData.rawParameters[1] = processedData.bankNumber;   // as the bank stores it, and minicontrol's backups have it
 
         // Re-centre the pot pickup memory (addrs 4-6) and section volumes (2-3)
         // when a bank is being loaded: a stale saved pot position would
@@ -195,12 +240,17 @@ class MiniChordController {
         // knobs took over again, an audible blip on every double tap. So only
         // a dump this app asked for, or one carrying a different bank (the
         // preset buttons), is a bank load. A report is read and left alone.
+        //
+        // Nor while banks are being written: the dump of a bank loaded to be
+        // written can come after that bank's values have gone out, or a bank or
+        // two later still, and re-centring then went into the bank about to be
+        // saved, over its own volumes and knob positions.
         const solicited = this.dumpRequestedAt && (Date.now() - this.dumpRequestedAt < 2000);
         const newBank = this.lastDumpBank !== processedData.bankNumber;
         this.dumpRequestedAt = 0;
         this.lastDumpBank = processedData.bankNumber;
         processedData.report = !solicited && !newBank;
-        if (!processedData.report) {
+        if (!processedData.report && !this.writingBanks) {
           for (const i of this.potentiometer_memory_adress) {
             this.sendParameter(i, 512);
             processedData.parameters[i] = 512;
@@ -211,10 +261,123 @@ class MiniChordController {
           }
         }
 
-        if (this.onDataReceived) {
-          this.onDataReceived(processedData);
+        // Firmware with page 1 sends it only when asked, so ask, and hold page 0
+        // till it comes. A newer dump in the meantime takes the held one's
+        // place, since page 1 always describes the live settings. Should the
+        // answer be lost, page 0 goes on alone.
+        this.dropPendingDump();
+        if (processedData.firmwareVersion >= this.page1_version) {
+          this.pendingDump = processedData;
+          this.pendingTimer = setTimeout(() => {
+            const held = this.pendingDump;
+            this.pendingDump = null;
+            this.pendingTimer = null;
+            if (held) {
+              console.log(">> page 1 didn't come: page 0 alone");
+              this.deliverDump(held);
+            }
+          }, this.page1_wait_ms);
+          this.requestPage(1);
+        } else {
+          this.has_page1 = false;
+          this.deliverDump(processedData);
         }
       }
+    }
+
+    // Page 1 completes the dump held for it. With none held, the minichord sent
+    // it by itself, or it answers a request whose dump a newer one replaced, and
+    // onPageReceived hands it on, with the bank of the last dump (the firmware
+    // sends page 0 on every bank change, so a page 1 describes that bank).
+    processPage(d) {
+      const page = d[3];
+      if (page !== 1) return;
+      this.has_page1 = true;
+      const values = [];
+      for (let i = 0; i < this.page_size; i++) values[this.page_size + i] = d[4 + 2 * i] + 128 * d[5 + 2 * i];
+      const held = this.pendingDump;
+      if (!held) {
+        if (this.onPageReceived) this.onPageReceived(values, this.lastDumpBank);
+        return;
+      }
+      this.dropPendingDump();
+      for (let a = this.page_size; a < this.full_size; a++) {
+        held.parameters[a] = values[a];
+        held.rawParameters[a] = values[a];
+      }
+      held.hasPage1 = true;
+      this.deliverDump(held);
+    }
+
+    dropPendingDump() {
+      if (this.pendingTimer) clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+      this.pendingDump = null;
+    }
+
+    deliverDump(processedData) {
+      if (processedData.firmwareVersion < this.locks_version) { this.has_locks = false; this.locks = new Set(); }
+      else if (!this.has_locks) this.requestLocks();
+      if (this.onDataReceived) this.onDataReceived(processedData);
+    }
+
+    // The locked addresses (control command 9), and the instrument's two.
+    processLocks(d) {
+      const n = d[3];
+      const locks = new Set();
+      for (let i = 0; i < n && 5 + 2 * i < d.length; i++) locks.add(d[4 + 2 * i] + 128 * d[5 + 2 * i]);
+      this.locks = locks;
+      this.has_locks = true;
+      const waiting = this.locksWaiters;
+      this.locksWaiters = [];
+      waiting.forEach(fn => fn(locks));
+    }
+
+    requestLocks() {
+      if (!this.device) return false;
+      this.device.send([0xF0, 0, 0, 9, 0, 0xF7]);
+      return true;
+    }
+
+    // Ask for the locks again and resolve once they come (or after waitMs with
+    // the ones known): before a bank write, since a lock can have been set
+    // since (from minicontrol, say). Firmware without locks resolves at once.
+    refreshLocks(firmwareVersion, waitMs) {
+      if (!this.device || !(firmwareVersion >= this.locks_version)) return Promise.resolve(this.locks);
+      return new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(this.locks); } };
+        this.locksWaiters.push(finish);
+        setTimeout(finish, waitMs || 500);
+        this.requestLocks();
+      });
+    }
+
+    // What a preset or bank written from here leaves as it is: the
+    // instrument's own settings, and its locks.
+    leavesAlone(address) {
+      return this.instrument_adresses.includes(address) || this.locks.has(address);
+    }
+
+    // Ask for a page past 0 (control command 7).
+    requestPage(page) {
+      if (!this.device) return false;
+      this.device.send([0xF0, 0, 0, 7, page, 0xF7]);
+      return true;
+    }
+
+    // Whether a bank or preset write should carry this address: not the bank
+    // number or the marker (0, 1), not reserved, page 1 only to firmware that
+    // has it, and not a setting of the instrument's own or locked.
+    writable(address) {
+      if (address < 2 || address >= this.full_size) return false;
+      if (this.reserved_adresses.includes(address) || this.leavesAlone(address)) return false;
+      return address < this.page_size || this.has_page1;
+    }
+
+    // Whether the connected minichord keeps preset names (290-301).
+    keepsNames(firmwareVersion) {
+      return this.has_page1 && firmwareVersion >= this.names_version;
     }
 
     // Send parameter to device
@@ -260,6 +423,11 @@ class MiniChordController {
     // end.
     readBank(bankNumber, timeoutMs, quiet) {
       if (!this.device) return Promise.reject(new Error("not connected"));
+      // A dump held for its page 1 is from before this load. Of the bank asked
+      // for, when that is the live one, it would pass for the bank's own, but
+      // shows the settings as they stand: re-centred, or edited and not saved.
+      // One still to come is replaced by the load's own dump before its page 1.
+      this.dropPendingDump();
       return new Promise((resolve, reject) => {
         const previous = this.onDataReceived;
         let settled = false;

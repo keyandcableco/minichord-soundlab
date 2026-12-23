@@ -69,6 +69,8 @@ function makeDevice(ctrl, { loadLatency, reqLatency }) {
       const cmd = bytes[3];
       if (cmd === 4) { current = bytes[4]; setT(() => emit(current), loadLatency); }   // loadBank
       else if (cmd === 0) { const b = current; setT(() => emit(b), reqLatency); }      // requestCurrentData
+      // page 1, which firmware 31+ sends when asked (page1.js checks its contents)
+      else if (cmd === 7) setT(() => ctrl.routeMessage("chord", { data: [0xF0, 0x7D, 0x6D, 0x01, ...new Array(SIZE * 2).fill(0), 0xF7] }), reqLatency);
     },
   };
 }

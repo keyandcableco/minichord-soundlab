@@ -5035,13 +5035,66 @@
   // address), then ping address 0 so the device applies them and dumps the new
   // bank back to us (→ loadFromDevice re-syncs the UI + slot identity). No-op
   // offline. "Save to bank" on the Device card then persists it to flash.
-  function sendPresetToDevice(vals) {
+  // A preset code holds page 0 alone. On firmware that keeps names (50+), the
+  // preset's name goes into 290-301 with it, as minicontrol's minishop does, so
+  // saving it names the bank, and the bank before doesn't lend it its name.
+  // The rest of page 1 stays as the bank had it: the Lab doesn't carry page 1's
+  // defaults to put back.
+  function sendPresetToDevice(vals, name) {
     if (!controller || !controller.isConnected()) return false;
     for (let a = 2; a < vals.length && a < controller.parameter_size; a++) {
+      if (!controller.writable(a)) continue;
+      // A preset code carries 0 for master tuning (where the player is tuned,
+      // not what the preset is), which the firmware plays as 440 Hz: sent, it
+      // would undo the player's tuning, on every bank where it is locked.
+      if (a === MASTER_TUNING_ADDR && !vals[a]) continue;
       controller.sendParameter(a, vals[a]);
+    }
+    if (namesOnDevice() && window.PresetMatch) {
+      const named = window.PresetMatch.setStoredName([], name || "");
+      for (let k = 0; k < window.PresetMatch.NAME_SLOTS; k++) {
+        const a = window.PresetMatch.NAME_FIRST + k;
+        controller.sendParameter(a, named[a]);
+      }
     }
     controller.sendParameter(0, 0);   // apply + request a fresh dump
     return true;
+  }
+
+  const MASTER_TUNING_ADDR = 109;
+
+  // Whether the connected minichord keeps each preset's name in the preset
+  // (firmware 50+, read through page 1). Then the name belongs to the bank's
+  // contents and travels with them; before, the Lab keeps typed names itself.
+  function namesOnDevice() {
+    return !!(controller && controller.isConnected() && deviceFirmware != null &&
+      controller.keepsNames(deviceFirmware));
+  }
+  // the name kept in a bank's values, "" for none (or none kept on this firmware)
+  function storedBankName(values) {
+    if (!namesOnDevice() || !window.PresetMatch || !values) return "";
+    return window.PresetMatch.storedName(values);
+  }
+  // the name kept in the live bank, from the last dump
+  function liveStoredName() {
+    return lastDeviceData ? storedBankName(lastDeviceData.rawParameters || lastDeviceData.parameters) : "";
+  }
+
+  // A page 1 with no dump held for it: the minichord changed a setting of its
+  // own accord, or it answers a request whose dump a newer one replaced. Fold
+  // it into the last dump so exports and the slot name follow, but only when
+  // it describes that dump's bank: during a quiet bank walk the last dump is
+  // still the bank the walk started from.
+  function pageFromDevice(values, bank) {
+    if (!lastDeviceData || bank !== lastDeviceData.bankNumber) return;
+    const before = liveStoredName();
+    for (let a = controller.page_size; a < controller.full_size; a++) {
+      if (values[a] == null) continue;
+      lastDeviceData.parameters[a] = values[a];
+      if (lastDeviceData.rawParameters) lastDeviceData.rawParameters[a] = values[a];
+    }
+    lastDeviceData.hasPage1 = true;
+    if (liveStoredName() !== before) updateConnectionUI(true);
   }
 
   // which known preset is sitting in the current slot:
@@ -5198,7 +5251,7 @@
     drawActiveGraph();
     highlightPresets();
     announce(`Loaded preset ${preset.name}`);
-    sendPresetToDevice(vals);                            // load into the current bank (if connected)
+    sendPresetToDevice(vals, preset.name);               // load into the current bank (if connected)
   }
 
   /* ---- preset browser: a dropdown card of rounded preset cards ------------- */
@@ -5423,7 +5476,7 @@
       try { data = JSON.parse(await file.text()); }
       catch (e) { announce("That file isn't valid JSON"); return; }
       if (!data.minichord_backup) { announce("That isn't a minichord backup file"); return; }
-      const fw = patch[7];
+      const fw = deviceFirmware;
       const note = (data.firmware_version != null && fw != null && data.firmware_version !== fw)
         ? "\n\nThe backup was made on firmware v" + data.firmware_version +
           " and this minichord reports v" + fw + ". Settings may have moved between versions."
@@ -5528,6 +5581,7 @@
   // Bulk edits staged so far, one row per setting, each remembering what every
   // bank held before it so a row can be taken back.
   let bulkStaged = [];
+  let bulkSkipped = [];   // settings the last profile named that are locked, so left alone
 
   // Anything that writes a bank from outside this sheet — saving the preset you
   // are editing, resetting a bank, wiping memory — leaves the cached copy wrong.
@@ -5585,8 +5639,13 @@
     bankNamesSet(names);
   }
 
+  // What a bank holds: the name kept in it (firmware 50+), which is how a
+  // preset from minicontrol's bank sets or one a player named elsewhere is
+  // known, else the shared preset its contents match.
   function bankSlotLabel(values) {
     if (!window.PresetMatch || !values) return null;
+    const kept = storedBankName(values);
+    if (kept) return kept;
     const m = window.PresetMatch.identify(values, presetLeewayAddrs());
     if (!m || !m.preset) return null;
     return m.preset.name + (m.edited ? " (edited)" : "");
@@ -5597,6 +5656,18 @@
     return (h == null) ? null : h;
   }
 
+  // One bank's stored values, both pages where the minichord has page 1. A
+  // page 1 that didn't come is asked for once more, then the read fails rather
+  // than hand on a bank without it: moved or written back, such a bank would
+  // leave the page 1 (and the name) of the bank it lands on.
+  async function readFullBank(b) {
+    for (let attempt = 0; ; attempt++) {
+      const values = await controller.readBank(b, 3000, true);
+      if (!controller.has_page1 || values.length >= controller.full_size) return Array.from(values, v => (v == null ? 0 : v));
+      if (attempt >= 1) throw new Error("page 1 of bank " + (b + 1) + " didn't come");
+    }
+  }
+
   async function readAllBanks(onProgress) {
     if (!controller || !controller.isConnected()) throw new Error("no minichord connected");
     const startingBank = controller.getDeviceInfo().activeBankNumber;
@@ -5605,18 +5676,43 @@
     const names = bankNamesGet();
     for (let b = 0; b < 12; b++) {
       if (onProgress) onProgress(b, 12);
-      const values = await controller.readBank(b, 3000, true);
-      const copy = Array.from(values, v => (v == null ? 0 : v));
-      slots.push({ id: b, movedFrom: b, values: copy, dirty: false, name: names[b] });
+      const copy = await readFullBank(b);
       original[b] = copy.slice();
+      let name = names[b];
+      if (namesOnDevice()) {
+        // a name typed here from before the minichord kept names, staged to be written there
+        if (!window.PresetMatch.storedName(copy) && names[b]) window.PresetMatch.setStoredName(copy, names[b]);
+        name = window.PresetMatch.storedName(copy);
+      }
+      slots.push({ id: b, movedFrom: b, values: copy, dirty: false, name });
     }
     if (startingBank >= 0) await controller.readBank(startingBank, 3000, true);
+    if (controller.requestCurrentData) controller.requestCurrentData();   // one refresh, after the walk
     bankState.slots = slots;
     bankState.original = original;
     bankState.read = true;
     bankState.stale = false;
     bulkStaged = [];
+    bulkSkipped = [];
+    recomputeDirty();   // a typed name staged above makes its bank one to write
     return slots;
+  }
+
+  // A bank's name, typed in the bank sheet. Kept in the bank itself where the
+  // minichord keeps names, so it is staged and written like any other change;
+  // otherwise kept here, by bank, at once.
+  function renameSlot(slot, name) {
+    if (namesOnDevice()) {
+      window.PresetMatch.setStoredName(slot.values, name);
+      slot.name = window.PresetMatch.storedName(slot.values);
+      recomputeDirty();
+      // a name typed here for these contents before is replaced (or cleared) by this one
+      const typed = bankNamesGet();
+      if (typed[slot.id]) { typed[slot.id] = ""; bankNamesSet(typed); }
+    } else {
+      slot.name = name;
+      bankNamesSet(bankState.slots.map(sl => sl.name || ""));
+    }
   }
 
   // Move a slot and mark everything whose position changed, since a moved bank
@@ -5628,7 +5724,9 @@
     slots.splice(to, 0, moved);
     const lo = Math.min(from, to), hi = Math.max(from, to);
     for (let i = lo; i <= hi; i++) { slots[i].movedFrom = i; slots[i].dirty = true; }
-    bankNamesSet(slots.map(sl => sl.name || ""));   // the name belongs to the bank, not the slot
+    // the name belongs to the bank, not the slot; where the minichord keeps it,
+    // it is in the values and moves with them
+    if (!namesOnDevice()) bankNamesSet(slots.map(sl => sl.name || ""));
   }
 
   // Set one address across a chosen set of slots.
@@ -5654,25 +5752,61 @@
     bankState.slots.forEach((slot, i) => { if (slot.dirty) dirty.push(i); });
     if (!dirty.length) return 0;
     const startingBank = controller.getDeviceInfo().activeBankNumber;
+    await controller.refreshLocks(deviceFirmware);   // writes leave the locked settings alone
     for (let n = 0; n < dirty.length; n++) {
       const i = dirty[n];
       if (onProgress) onProgress(n, dirty.length);
-      const values = bankState.slots[i].values;
-      controller.loadBank(i);
-      await new Promise(r => setTimeout(r, 60));
-      for (let a = 2; a < values.length; a++) {
-        if (values[a] == null) continue;
-        controller.sendParameter(a, values[a]);
-        if ((a & 31) === 0) await new Promise(r => setTimeout(r, 1));
-      }
-      await new Promise(r => setTimeout(r, 40));
-      controller.saveCurrentSettings(i);
-      await new Promise(r => setTimeout(r, 120));
+      await writeBank(i, bankState.slots[i].values);
       bankState.slots[i].dirty = false;
-      if (bankState.original) bankState.original[bankState.slots[i].id] = bankState.slots[i].values.slice();
+      if (bankState.original) bankState.original[i] = bankState.slots[i].values.slice();
     }
     if (startingBank >= 0) controller.loadBank(startingBank);
+    // what was written is what each bank holds now, so each slot is that bank:
+    // otherwise a slot moved and written still reads as moved, and the next
+    // change stages it again
+    bankState.slots.forEach((slot, i) => { slot.id = i; slot.movedFrom = i; });
+    // a name typed here has done its job once it is in the bank; one the
+    // minichord can't hold (no plain letters) stays
+    if (namesOnDevice()) {
+      const typed = bankNamesGet();
+      let changed = false;
+      dirty.forEach(i => {
+        if (typed[i] && window.PresetMatch.storedName(bankState.slots[i].values)) { typed[i] = ""; changed = true; }
+      });
+      if (changed) bankNamesSet(typed);
+    }
     return dirty.length;
+  }
+
+  // Load a bank, write its values and save it (with `tuning`, if given, as its
+  // master tuning). The load is reported whenever the minichord gets to it,
+  // often after the values have gone out, so the re-centring a bank load
+  // brings is off throughout: see writingBanks in the controller.
+  async function writeBank(bank, values, tuning) {
+    controller.writingBanks = true;
+    try {
+      controller.loadBank(bank);
+      await new Promise(r => setTimeout(r, 60));
+      await writeBankValues(values);
+      if (tuning != null) controller.sendParameter(109, tuning);
+      await new Promise(r => setTimeout(r, 40));
+      controller.saveCurrentSettings(bank);
+      await new Promise(r => setTimeout(r, 120));                       // the write is to flash
+    } finally {
+      controller.writingBanks = false;
+    }
+  }
+
+  // A bank's values into the live settings, ready to save: page 0, and page 1
+  // where the values have it and the minichord does (controller.writable). A
+  // bank moved or restored then takes its page 1 with it, its name among them,
+  // rather than keeping the page 1 of the bank it lands on.
+  async function writeBankValues(values) {
+    for (let a = 2; a < values.length; a++) {
+      if (values[a] == null || !controller.writable(a)) continue;
+      controller.sendParameter(a, values[a]);
+      if ((a & 31) === 0) await new Promise(r => setTimeout(r, 1));   // let the buffer drain
+    }
   }
 
   /* ---- bank sheet: overview, reorder, bulk edit --------------------------- */
@@ -5754,7 +5888,7 @@
         : "A bank has been written since these were read, so this list is out of date.";
       const reread = mkBtn("Read again", "Read all twelve banks off the minichord again");
       reread.addEventListener("click", async () => {
-        if (dirtyCount && !confirm("Read the banks again? The staged changes will be discarded.")) return;
+        if (countDirty() && !confirm("Read the banks again? The staged changes will be discarded.")) return;
         reread.disabled = true;
         try {
           await readAllBanks((i, n) => { intro.textContent = "Reading bank " + (i + 1) + " of " + n + "\u2026"; });
@@ -5767,10 +5901,20 @@
       card.insertBefore(warn, grid);
     }
 
-    intro.textContent = dirtyCount
-      ? dirtyCount + (dirtyCount === 1 ? " bank has" : " banks have") + " unsaved changes. " +
+    const introFor = n => n
+      ? n + (n === 1 ? " bank has" : " banks have") + " unsaved changes. " +
         "Nothing is written to the minichord until you apply."
       : "Drag a bank to move it. Changes are staged until you apply.";
+    intro.textContent = introFor(dirtyCount);
+    const countDirty = () => bankState.slots.filter(s => s.dirty).length;
+    // a change staged without rebuilding the sheet (a name kept in the bank)
+    function refreshDirty() {
+      const n = countDirty();
+      grid.querySelectorAll(".bank-cell").forEach((el, j) =>
+        el.classList.toggle("dirty", !!(bankState.slots[j] && bankState.slots[j].dirty)));
+      intro.textContent = introFor(n);
+      applyBtn.disabled = discardBtn.disabled = !n;
+    }
 
     bankState.slots.forEach((slot, i) => {
       const cellEl = document.createElement("div");
@@ -5789,14 +5933,16 @@
       num.textContent = String(i + 1);
       cellEl.appendChild(num);
 
+      const onDevice = namesOnDevice();
       const matched = bankSlotLabel(slot.values);
       const name = document.createElement("input");
       name.className = "bank-name" + (slot.name ? " named" : "");
       name.type = "text";
+      name.maxLength = 24;
       name.value = slot.name || "";
       name.placeholder = matched || "\u2014";
       name.title = slot.name
-        ? "Your name for this bank"
+        ? (onDevice ? "The name kept in this bank on the minichord" : "Your name for this bank")
         : (matched ? "Matches \u201c" + matched + "\u201d in the preset library" : "Unnamed");
       name.setAttribute("aria-label", "Name for bank " + (i + 1));
       // typing in a name should not start a drag
@@ -5804,11 +5950,14 @@
       name.addEventListener("focus", () => { cellEl.draggable = false; });
       name.addEventListener("blur", () => {
         cellEl.draggable = true;
-        const v = name.value.trim().slice(0, 24);
-        if (v === (slot.name || "")) return;
-        slot.name = v;
-        name.classList.toggle("named", !!v);
-        bankNamesSet(bankState.slots.map(sl => sl.name || ""));
+        const v = onDevice ? window.PresetMatch.plainName(name.value) : name.value.trim().slice(0, 24);
+        if (v === (slot.name || "")) { name.value = v; return; }
+        renameSlot(slot, v);
+        name.value = slot.name || "";
+        name.classList.toggle("named", !!slot.name);
+        // a name kept in the bank is a staged change: show it as one, in place,
+        // since rebuilding the sheet here would swallow a click on Apply
+        if (onDevice) refreshDirty();
       });
       name.addEventListener("keydown", e => {
         if (e.key === "Enter") { e.preventDefault(); name.blur(); }
@@ -5849,6 +5998,12 @@
 
     function renderStaged() {
       stagedList.innerHTML = "";
+      if (bulkSkipped.length) {
+        const note = document.createElement("div");
+        note.className = "bank-bulk-note";
+        note.textContent = "Locked on your minichord, so left as they are: " + bulkSkipped.join(", ");
+        stagedList.appendChild(note);
+      }
       if (!bulkStaged.length) return;
       bulkStaged.forEach((entry, i) => {
         const row = document.createElement("div");
@@ -5923,10 +6078,12 @@
 
     function applyProfile(pr) {
       let staged = 0, already = 0, unknown = 0;
+      bulkSkipped = [];
       const all = bankState.slots.map((_, i) => i);
       pr.edits.forEach(e => {
         const param = paramByAddr[e.addr];
         if (!param) { unknown++; return; }        // an address this build has no control for
+        if (controller.leavesAlone(e.addr)) { bulkSkipped.push(paramLabel(param)); return; }   // Apply wouldn't write it
         const before = bankState.slots.map(slot => slot.values[e.addr]);
         const n = bulkSetParameter(e.addr, e.value, all);
         if (n) staged++; else already++;
@@ -5942,7 +6099,7 @@
         };
         if (existing >= 0) bulkStaged[existing] = entry; else bulkStaged.push(entry);
       });
-      return { staged, already, unknown };
+      return { staged, already, unknown, locked: bulkSkipped.length };
     }
 
     function renderProfiles() {
@@ -6020,6 +6177,7 @@
           const r = applyProfile(pr);
           const bits = [r.staged + (r.staged === 1 ? " setting" : " settings") + " staged"];
           if (r.already) bits.push(r.already + " already matching");
+          if (r.locked) bits.push(r.locked + " locked, left alone");
           if (r.unknown) bits.push(r.unknown + " not in this build");
           announce(pr.name + ": " + bits.join(", "));
           recomputeDirty();
@@ -6090,6 +6248,16 @@
       valWrap.innerHTML = "";
       const p = paramByAddr[parseInt(paramSel.value, 10)];
       if (!p) return;
+      // A locked setting is the minichord's own, the same in every bank, and
+      // bank writes leave it alone: staged here, it would never be written.
+      applyAll.disabled = controller.leavesAlone(p.addr);
+      if (applyAll.disabled) {
+        const note = document.createElement("span");
+        note.className = "bank-bulk-note";
+        note.textContent = "Locked on your minichord: every bank already shares it. Change it with its own control.";
+        valWrap.appendChild(note);
+        return;
+      }
       // A setting that is itself an assignment — a knob's target, the double
       // tap's — takes an address as its value. Offering a number box there asks
       // the player to know the address numbers, so give them the same named
@@ -6124,10 +6292,10 @@
         valWrap.appendChild(inp);
       }
     }
+    const applyAll = mkBtn("Set in all banks", "Stage this value in every bank and start another");
     paramSel.addEventListener("change", renderValueField);
     renderValueField();
 
-    const applyAll = mkBtn("Set in all banks", "Stage this value in every bank and start another");
     applyAll.addEventListener("click", () => {
       const p = paramByAddr[parseInt(paramSel.value, 10)];
       const field = valWrap.querySelector("select, input");
@@ -6159,7 +6327,8 @@
     applyBtn.classList.add("primary");
     applyBtn.disabled = !dirtyCount;
     applyBtn.addEventListener("click", async () => {
-      if (!confirm("Write " + dirtyCount + (dirtyCount === 1 ? " bank" : " banks") +
+      const count = countDirty();
+      if (!confirm("Write " + count + (count === 1 ? " bank" : " banks") +
                    " to the minichord? Back up first if you want a copy of what is there now.")) return;
       applyBtn.disabled = true;
       try {
@@ -6175,7 +6344,7 @@
     const discardBtn = mkBtn("Discard", "Throw away the staged changes and read the banks again");
     discardBtn.disabled = !dirtyCount;
     discardBtn.addEventListener("click", () => {
-      bankState.slots = null; bankState.read = false; bulkStaged = [];
+      bankState.slots = null; bankState.read = false; bulkStaged = []; bulkSkipped = [];
       renderBankSheet();
     });
 
@@ -6228,16 +6397,17 @@
     const banks = [];
     for (let b = 0; b < 12; b++) {
       if (onProgress) onProgress(b, 12);
-      const values = await controller.readBank(b, 3000, true);
-      banks.push({ bank: b, name: bnames[b] || "", values: Array.from(values, v => (v == null ? 0 : v)) });
+      const values = await readFullBank(b);
+      banks.push({ bank: b, name: storedBankName(values) || bnames[b] || "", values });
     }
     if (startingBank >= 0) await controller.readBank(startingBank, 3000, true);   // leave it where we found it
     if (controller.requestCurrentData) controller.requestCurrentData();            // one refresh, after the walk
     return {
       minichord_backup: BACKUP_FORMAT,
       created: new Date().toISOString(),
-      firmware_version: patch[7] != null ? patch[7] : null,
-      parameter_size: controller.getDeviceInfo().parameterSize,
+      firmware_version: deviceFirmware,
+      // 512 when page 1 came with every bank, as minicontrol's backups have it
+      parameter_size: banks.every(e => e.values.length >= controller.full_size) ? controller.full_size : controller.page_size,
       address_names: backupAddressNames(),
       banks,
     };
@@ -6248,30 +6418,37 @@
     if (!data || !Array.isArray(data.banks)) throw new Error("not a minichord backup file");
     const startingBank = controller.getDeviceInfo().activeBankNumber;
     const restoredNames = bankNamesGet();
+    await controller.refreshLocks(deviceFirmware);   // writes leave the locked settings alone
     for (let i = 0; i < data.banks.length; i++) {
       const entry = data.banks[i];
       if (entry.bank == null || !Array.isArray(entry.values)) continue;
-      if (typeof entry.name === "string") restoredNames[entry.bank] = entry.name;
       if (onProgress) onProgress(i, data.banks.length);
-      controller.loadBank(entry.bank);
-      await new Promise(r => setTimeout(r, 60));
-      // addresses 0 and 1 are the file marker and the bank number, not settings
-      for (let a = 2; a < entry.values.length; a++) {
-        const v = entry.values[a];
-        if (v == null) continue;
-        controller.sendParameter(a, v);
-        if ((a & 31) === 0) await new Promise(r => setTimeout(r, 1));   // let the buffer drain
+      // addresses 0 and 1 are the file marker and the bank number, not settings;
+      // page 1 goes too where the file and the minichord both have it
+      let values = entry.values;
+      if (namesOnDevice()) {
+        // The bank's name goes with it: the one kept in the file's page 1, or
+        // else the file's name for the bank (a backup from before names were
+        // kept in the bank, or from the Lab on page 0 alone), "" clearing the
+        // name of the bank it replaces.
+        values = values.slice();
+        const kept = values.length > window.PresetMatch.NAME_FIRST ? window.PresetMatch.storedName(values) : "";
+        window.PresetMatch.setStoredName(values, kept || (typeof entry.name === "string" ? entry.name : ""));
       }
+      // the Lab's copy of the name: none once it is in the bank, else the file's
+      const inBank = namesOnDevice() && window.PresetMatch.storedName(values);
+      if (inBank) restoredNames[entry.bank] = "";
+      else if (typeof entry.name === "string") restoredNames[entry.bank] = entry.name;
       // Backups from test firmware that kept master tuning as device state, at
       // address 255, carry the live tuning in every bank and nothing at 109.
-      // Give each such bank that tuning, so a tuned device stays tuned.
+      // Give each such bank that tuning, so a tuned device stays tuned (unless
+      // it is locked: then the tuning is the instrument's, and stays as it is).
       const legacyTuning = entry.values[255];
-      if (!entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460) controller.sendParameter(109, legacyTuning);
-      await new Promise(r => setTimeout(r, 40));
-      controller.saveCurrentSettings(entry.bank);
-      await new Promise(r => setTimeout(r, 120));                       // the write is to flash
+      const tuned = !entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460 && controller.writable(109);
+      await writeBank(entry.bank, values, tuned ? legacyTuning : null);
     }
     bankNamesSet(restoredNames);
+    bankCacheStale();   // every bank written: a bank sheet read before is out of date
     if (startingBank >= 0) controller.loadBank(startingBank);
   }
 
@@ -6591,12 +6768,18 @@
     if (slotPreset === undefined) return "<p class=\"device-preset checking\">Identifying slot…</p>";
     // a name the player gave this bank takes precedence: they know what it is
     // better than a library fingerprint does
+    // (firmware 50+ keeps that name in the bank itself, so it comes with the
+    // dump; before, it is the one typed in the Lab for this bank)
     const bank = controller ? controller.active_bank_number : -1;
-    const given = (bank != null && bank >= 0) ? (bankNamesGet()[bank] || "") : "";
-    if (given) {
-      const also = slotPreset
+    const given = liveStoredName() || ((bank != null && bank >= 0) ? (bankNamesGet()[bank] || "") : "");
+    // a library preset's name as the minichord keeps it (24 plain letters) is
+    // that preset: show it as the match, with its full name and author
+    const keptAsLibrary = given && slotPreset && window.PresetMatch &&
+      window.PresetMatch.plainName(slotPreset.name) === given;
+    if (given && !keptAsLibrary) {
+      const also = slotPreset && slotPreset.name !== given
         ? `<span class="preset-author"> \u00b7 ${slotPreset.name}${slotPresetEdited ? " (edited)" : ""}</span>`
-        : "";
+        : (slotPreset && slotPresetEdited ? " (edited)" : "");
       return `<p class="device-preset matched">This slot holds <b>${escapeHtml(given)}</b>${also}</p>`;
     }
     if (slotPreset === null)
@@ -6907,6 +7090,7 @@
       midiRec.connection(connected);
     };
     controller.onDataReceived = data => loadFromDevice(data);
+    controller.onPageReceived = (values, bank) => pageFromDevice(values, bank);
     controller.onNoteEvent = (role, type, note, vel, channel) => {
       if (type === "on") lastDeviceNoteT = Date.now();   // "is the device sounding?" proxy (rhythm lock for rolls)
       midiRec.feed(role, type, note, vel);   // the recorder hears everything, even in single-port mode

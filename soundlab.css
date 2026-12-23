@@ -1977,6 +1977,7 @@ body.controls-large .trig-every { width: 6.2rem; }
 
 .bank-bulk-picker { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bank-bulk-select { flex: 1 1 14rem; max-width: 22rem; }
+.bank-bulk-note { font-size: 0.75rem; color: var(--text-dim); }
 
 .bank-sheet-actions {
   display: flex; gap: 6px; justify-content: flex-end;
