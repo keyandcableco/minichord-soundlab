@@ -5581,6 +5581,7 @@
   // Bulk edits staged so far, one row per setting, each remembering what every
   // bank held before it so a row can be taken back.
   let bulkStaged = [];
+  let bulkSkipped = [];   // settings the last profile named that are locked, so left alone
 
   // Anything that writes a bank from outside this sheet — saving the preset you
   // are editing, resetting a bank, wiping memory — leaves the cached copy wrong.
@@ -5692,6 +5693,7 @@
     bankState.read = true;
     bankState.stale = false;
     bulkStaged = [];
+    bulkSkipped = [];
     recomputeDirty();   // a typed name staged above makes its bank one to write
     return slots;
   }
@@ -5996,6 +5998,12 @@
 
     function renderStaged() {
       stagedList.innerHTML = "";
+      if (bulkSkipped.length) {
+        const note = document.createElement("div");
+        note.className = "bank-bulk-note";
+        note.textContent = "Locked on your minichord, so left as they are: " + bulkSkipped.join(", ");
+        stagedList.appendChild(note);
+      }
       if (!bulkStaged.length) return;
       bulkStaged.forEach((entry, i) => {
         const row = document.createElement("div");
@@ -6070,10 +6078,12 @@
 
     function applyProfile(pr) {
       let staged = 0, already = 0, unknown = 0;
+      bulkSkipped = [];
       const all = bankState.slots.map((_, i) => i);
       pr.edits.forEach(e => {
         const param = paramByAddr[e.addr];
         if (!param) { unknown++; return; }        // an address this build has no control for
+        if (controller.leavesAlone(e.addr)) { bulkSkipped.push(paramLabel(param)); return; }   // Apply wouldn't write it
         const before = bankState.slots.map(slot => slot.values[e.addr]);
         const n = bulkSetParameter(e.addr, e.value, all);
         if (n) staged++; else already++;
@@ -6089,7 +6099,7 @@
         };
         if (existing >= 0) bulkStaged[existing] = entry; else bulkStaged.push(entry);
       });
-      return { staged, already, unknown };
+      return { staged, already, unknown, locked: bulkSkipped.length };
     }
 
     function renderProfiles() {
@@ -6167,6 +6177,7 @@
           const r = applyProfile(pr);
           const bits = [r.staged + (r.staged === 1 ? " setting" : " settings") + " staged"];
           if (r.already) bits.push(r.already + " already matching");
+          if (r.locked) bits.push(r.locked + " locked, left alone");
           if (r.unknown) bits.push(r.unknown + " not in this build");
           announce(pr.name + ": " + bits.join(", "));
           recomputeDirty();
@@ -6237,6 +6248,16 @@
       valWrap.innerHTML = "";
       const p = paramByAddr[parseInt(paramSel.value, 10)];
       if (!p) return;
+      // A locked setting is the minichord's own, the same in every bank, and
+      // bank writes leave it alone: staged here, it would never be written.
+      applyAll.disabled = controller.leavesAlone(p.addr);
+      if (applyAll.disabled) {
+        const note = document.createElement("span");
+        note.className = "bank-bulk-note";
+        note.textContent = "Locked on your minichord: every bank already shares it. Change it with its own control.";
+        valWrap.appendChild(note);
+        return;
+      }
       // A setting that is itself an assignment — a knob's target, the double
       // tap's — takes an address as its value. Offering a number box there asks
       // the player to know the address numbers, so give them the same named
@@ -6271,10 +6292,10 @@
         valWrap.appendChild(inp);
       }
     }
+    const applyAll = mkBtn("Set in all banks", "Stage this value in every bank and start another");
     paramSel.addEventListener("change", renderValueField);
     renderValueField();
 
-    const applyAll = mkBtn("Set in all banks", "Stage this value in every bank and start another");
     applyAll.addEventListener("click", () => {
       const p = paramByAddr[parseInt(paramSel.value, 10)];
       const field = valWrap.querySelector("select, input");
@@ -6323,7 +6344,7 @@
     const discardBtn = mkBtn("Discard", "Throw away the staged changes and read the banks again");
     discardBtn.disabled = !dirtyCount;
     discardBtn.addEventListener("click", () => {
-      bankState.slots = null; bankState.read = false; bulkStaged = [];
+      bankState.slots = null; bankState.read = false; bulkStaged = []; bulkSkipped = [];
       renderBankSheet();
     });
 
@@ -6420,9 +6441,10 @@
       else if (typeof entry.name === "string") restoredNames[entry.bank] = entry.name;
       // Backups from test firmware that kept master tuning as device state, at
       // address 255, carry the live tuning in every bank and nothing at 109.
-      // Give each such bank that tuning, so a tuned device stays tuned.
+      // Give each such bank that tuning, so a tuned device stays tuned (unless
+      // it is locked: then the tuning is the instrument's, and stays as it is).
       const legacyTuning = entry.values[255];
-      const tuned = !entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460;
+      const tuned = !entry.values[109] && legacyTuning >= 4320 && legacyTuning <= 4460 && controller.writable(109);
       await writeBank(entry.bank, values, tuned ? legacyTuning : null);
     }
     bankNamesSet(restoredNames);
